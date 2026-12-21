@@ -105,7 +105,7 @@ void TuyaRfComponent::set_receiver(bool on) {
 
 void TuyaRfComponent::setup() {
   this->RemoteTransmitterBase::pin_->setup();
-  this->RemoteTransmitterBase::pin_->digital_write(false);
+  this->tx_pin_drive_(false);
   this->RemoteReceiverBase::pin_->setup();
   if (RF_SetFrequency(this->frequency_) != 0) {
     ESP_LOGE(TAG, "Unsupported frequency %" PRIu32 " Hz", this->frequency_);
@@ -185,6 +185,21 @@ void TuyaRfComponent::space_(uint32_t usec) {
   this->target_time_ += usec;
 }
 
+// tx_pin is wired to the radio's GPIO1, which is the modulator input (DIN) only
+// while transmitting; in rx mode the radio drives it (DCLK). As in CMOSTEK's
+// AN142, the MCU side is an input except while a send runs; the pull-down keeps
+// the line defined when neither side drives it (standby after a send).
+void TuyaRfComponent::tx_pin_drive_(bool drive) {
+  auto *pin = this->RemoteTransmitterBase::pin_;
+  if (drive) {
+    pin->digital_write(false);
+    pin->pin_mode(gpio::FLAG_OUTPUT);
+  } else {
+    pin->digital_write(false);  // the level restored the next time it is an output
+    pin->pin_mode(gpio::FLAG_INPUT | gpio::FLAG_PULLDOWN);
+  }
+}
+
 // A radio step's result goes to the log and the component's warning status, so a
 // radio that stops answering shows in Home Assistant instead of failing silently.
 bool TuyaRfComponent::radio_result_(bool ok, const char *what) {
@@ -221,7 +236,6 @@ void IRAM_ATTR TuyaRfComponent::send_internal(uint32_t send_times, uint32_t send
   // Radio setup runs with interrupts enabled: RF_Init() waits with delay() and
   // millis() based timeouts, which need the RTOS tick.
   this->transmitting_ = true;
-  this->RemoteTransmitterBase::pin_->digital_write(false);
   const int res = StartTx();
   if (res != 0) {
     if (res == 1) {
@@ -236,7 +250,8 @@ void IRAM_ATTR TuyaRfComponent::send_internal(uint32_t send_times, uint32_t send
     return;
   }
   this->radio_result_(true, "tx start");
-  this->RemoteTransmitterBase::pin_->digital_write(false);
+  // GPIO1 is the radio's DIN now; the pull-down held it low (carrier off) so far.
+  this->tx_pin_drive_(true);
 
   // Lead-in with the carrier off; the timing of this gap is not critical.
   this->wait_us_(4700 - 2200);
@@ -263,6 +278,7 @@ void IRAM_ATTR TuyaRfComponent::send_internal(uint32_t send_times, uint32_t send
   this->wait_us_(2000);
 
   this->transmitting_ = false;
+  this->tx_pin_drive_(false);  // before the radio may drive GPIO1 again (rx mode)
   if (this->receiver_disabled_) {
     this->radio_result_(CMT2300A_GoStby(), "standby");
   } else {

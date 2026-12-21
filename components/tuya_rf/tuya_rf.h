@@ -71,6 +71,7 @@ class TuyaRfComponent : public remote_base::RemoteTransmitterBase,
   void wait_us_(uint32_t usec);
   bool radio_result_(bool ok, const char *what);
   void start_rx_();
+  void tx_pin_drive_(bool drive);
   void set_receiver(bool on);
   uint32_t target_time_;
 #if defined(USE_LIBRETINY)
