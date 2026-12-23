@@ -214,6 +214,23 @@ CONFIG_SCHEMA = cv.All(
 )
 
 
+# Newer ESPHome versions size the listener and dumper tables at code generation and
+# refuse a registration that did not go through these helpers (a static_assert in
+# remote_base.h); older ones have no helpers.
+def add_dumper(var, dumper):
+    if hasattr(remote_base, "add_dumper"):
+        remote_base.add_dumper(var, dumper)
+    else:
+        cg.add(var.register_dumper(dumper))
+
+
+def add_listener(var, listener):
+    if hasattr(remote_base, "add_listener"):
+        remote_base.add_listener(var, listener)
+    else:
+        cg.add(var.register_listener(listener))
+
+
 async def to_code(config):
     sclk_pin = await cg.gpio_pin_expression(config[CONF_SCLK_PIN])
     mosi_pin = await cg.gpio_pin_expression(config[CONF_MOSI_PIN])
@@ -225,11 +242,11 @@ async def to_code(config):
     # await cg.register_component(var, config)
     dumpers = await remote_base.build_dumpers(config[CONF_DUMP])
     for dumper in dumpers:
-        cg.add(var.register_dumper(dumper))
+        add_dumper(var, dumper)
 
     triggers = await remote_base.build_triggers(config)
     for trigger in triggers:
-        cg.add(var.register_listener(trigger))
+        add_listener(var, trigger)
     await cg.register_component(var, config)
 
     cg.add(var.set_tolerance(config[CONF_TOLERANCE][CONF_VALUE], config[CONF_TOLERANCE][CONF_TYPE]))
