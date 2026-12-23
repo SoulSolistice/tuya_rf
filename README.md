@@ -9,6 +9,77 @@ For more hardware details see [this forum post](https://www.elektroda.com/rtvfor
 
 There are several devices using the same CBU/SH4 combo.
 
+What you get in ESPHome:
+
+- the codes of your 433MHz remotes, in the log and in automations: one for each press, also in a
+  noisy room (see [how much better](#how-much-better) than before, measured on a simulated radio)
+- those codes sent again from Home Assistant
+- [the frequency of a remote](#finding-the-frequency) that isn't on 433.92MHz, by holding its button
+  for 8 seconds
+- how strong a remote comes in, as a [sensor](#sensors)
+
+## quick start
+
+1. Add this to the YAML of your hub (built with ESPHome 2026.11; `tuya.yaml` is a complete example).
+   `OWNER` is the one in the address of the page you are reading, `BRANCH` the one shown above the
+   list of files: other copies of tuya_rf may not have what is described here.
+
+    ```yaml
+    external_components:
+      - source: github://OWNER/tuya_rf@BRANCH
+        components: [tuya_rf]
+
+    bk72xx:
+      board: cbu
+
+    logger:
+
+    tuya_rf:
+      id: rf
+      dump: raw
+    ```
+
+2. Look at the log and press a button of your remote:
+
+    ```
+    [I][tuya_rf]: Code received: 66 timings, confirmed by 2 equal frames, 433.92 MHz, -50 dBm, 56 dB above the noise
+    [I][remote.raw]: Received Raw: -6042, 1105, -380, 1105, -380, 380, -1105, 380, -1105, 380, -1105, 380,
+    [I][remote.raw]:   -1105, 380, -1105, 380, -1105, 1105, -380, 380, -1105, 380, -1105, 1105, -380, ...
+    ```
+
+3. Copy the numbers to send that code from Home Assistant. A long code goes on in the next lines: take
+   all of them, up to the last number:
+
+    ```yaml
+    button:
+      - platform: template
+        name: "Fan"
+        on_press:
+          - remote_transmitter.transmit_raw:
+              transmitter_id: rf
+              code: [-6042, 1105, -380, 1105, ...]  # all of them
+              repeat:
+                times: 7
+                wait_time: 0s
+    ```
+
+4. Or let the remote do something in Home Assistant:
+
+    ```yaml
+    binary_sensor:
+      - platform: tuya_rf
+        receiver_id: rf
+        name: "Fan button"
+        raw:
+          code: [-6042, 1105, -380, 1105, ...]
+        filters:
+          - delayed_off: 200ms
+    ```
+
+Nothing in the log? See [if a remote isn't received](#if-a-remote-isnt-received).
+
+## about the hardware
+
 My code is based on the remote_receiver/remote_transmitter components, adding the initialization sequence to put the CMT2300A in direct RX or TX mode.
 
 The transmitter works, I got the codes using the original firmware and the tinytuya [RFRemoteControlDevice.py](https://github.com/jasonacox/tinytuya/blob/master/tinytuya/Contrib/RFRemoteControlDevice.py), the gencodes.py script uses the data to generate the `remote_transmitter.transmit_raw` codes.
@@ -17,7 +88,7 @@ The codes have been captured from a ceiling fan remote, the only rf remote I hav
 I also used the codes dumped from the receiver to confirm that they also
 work.
 
-The receiver (both ir using the standard remote_receiver and rf using this component) should work once this [pull request](https://github.com/libretiny-eu/libretiny/pull/290) lands in libretiny.
+The receiver (both ir using the standard remote_receiver and rf using this component) needs [this change](https://github.com/libretiny-eu/libretiny/pull/290) in libretiny, which is part of it since September 2024: any current ESPHome has it.
 
 For the IR part (to be used with the standard remote_receiver/remote_transmitter) the receiver is on P8 and the transmitter on P7.
 
@@ -40,15 +111,46 @@ off) between frames.
 
 ## rf filtering
 
-The rf signal is quite noisy, so I do some filtering to receive the codes:
+While no remote is sending, the CMT2300A hands over demodulated noise: random pulses,
+all the time. This is how a code is told from it:
 
-1. the starting pulse must be longer than 6ms but shorter than 10ms.
-2. any time I see a starting pulse I discard the data and start again (usually the same code is sent more than once).
-3. the pauses cannot last more than 6ms, if I see a pause longer than that I discard the data and start again.
-4. the end pulse is around 90ms, I look for a pulse of at least 50ms to detect the end of the data.
-5. if the end pulse never arrives, when the receiving buffer is about to overflow I discard the data and start again.
+1. a spike shorter than `filter` is dropped and the pulse it interrupted goes on.
+2. a gap between `start_pulse_min` and `start_pulse_max` separates two frames, and a silence starts
+   one. Remotes repeat their frame for as long as the button is held.
+3. as soon as two frames are equal the code is taken, usually while the button is still
+   held. Noise may hide where the first one starts, its end is enough. The widths are averaged, so you get `380` and `1105` instead of `355, 406, 389, ...` and `1145, 1079, 1094, ...`.
+4. a frame that came only once is taken at the end of the press if there is no doubt about it: it
+   has the remote's own gap before and after it, no odd pulse in it, and nothing else in the press
+   contradicts it. A button released in the middle of a frame gives no code rather than half a one.
+5. what doesn't look like a code has to come twice in a row: a code uses one or two pulse widths
+   and one or two gap widths over and over, noise uses all of them and doesn't repeat itself.
+   Anything with fewer than 7 pulses is dropped.
+6. one press gives one code, however long the button is held. Another code in the same press has to
+   come three times: some remotes send one when the button is released, while two of the same damaged
+   frames are only noise. Sending a code in between, as an automation may do, doesn't start a new press. A gap of `end_pulse` ends the press, so two quick taps are two codes.
 
-I don't know if these values are good only for my remote, but there are configuration variables to tune them.
+### if a remote isn't received
+
+1. Turn the receiver on (`receiver_disabled: false`, or the `tuya_rf.turn_on_receiver` action: the
+   example `tuya.yaml` starts with it off) and set `dump: raw`, or nothing shows in the log.
+2. Still nothing: the remote may use another frequency. [Look for it](#finding-the-frequency) around
+   433MHz first, then around 315MHz (cars, garages, older alarms).
+3. Hold the button and look for `Something 40 dB above the noise was heard, but no code in it`. The
+   remote is heard, but not understood: it may pause longer than 50 ms between its frames, then set
+   `end_pulse: 150ms`, or shorter than 6 ms, then set `start_pulse_min: 4500us`. Or it sends fewer
+   than 7 pulses, one longer than 20 ms, or a different code every time, which this component can't
+   receive.
+4. `Code ignored` in the log: the remote is weaker than your `min_snr` allows.
+5. If it is received, but not every time: it is too close to the noise. The log says how far above it
+   is; bring the hub closer.
+
+Two codes for one press: there is a gap of more than 6 ms inside the remote's frame. Set
+`start_pulse_min` above it, e.g. `8ms`.
+
+### if codes come that nobody sent
+
+- While a button is held: `min_repeats: 3`.
+- Out of nowhere: `min_repeats: 2`, and `min_snr: 10dB` if that isn't enough.
 
 ## configuration variables
 
@@ -57,17 +159,23 @@ You can use the same configuration variables of the [remote_transmitter](https:/
 | variable | default | description |
 |--|--|--|
 |receiver_disabled|false|set it to true to disable the receiver|
-|buffer_size|1000b|receive buffer in entries of 4 bytes (not bytes as in remote_receiver), at least 64|
+|buffer_size|1000b|receive buffer in entries of 4 bytes (not bytes as in remote_receiver), at least 64. It holds what arrives while the rest of the device is busy, it doesn't limit the length of a code|
 |frequency|433.92MHz|rf frequency used both to transmit and receive, see [frequency](#frequency)|
 |tx_pin|P20|pin used to transmit data. Don't set `inverted:` on it: the driver handles the module's signal polarity itself|
 |rx_pin|P22|pin used to receive the data. Don't set `inverted:` on it either|
-|start_pulse_min|6ms|the minimun duration of the starting pulse|
-|start_pulse_max|10ms|the maximum duration of the starting pulse, must be greater than start_pulse_min|
+|filter|50us|spikes shorter than this are dropped, at most 1ms. Up to half the shortest pulse of your remotes is fine, e.g. 150us|
+|start_pulse_min|6ms|the minimum duration of the starting pulse, the gap between two frames. No gap inside a code may be this long|
+|start_pulse_max|just below end_pulse|the maximum duration of the starting pulse, must be greater than start_pulse_min|
 |end_pulse|50ms|the minimum duration of the ending pulse, must be greater than start_pulse_max|
-|sclk_pin|P14|clock of the spi communication with the CMT2300A. Only the number of the pin is used, the remaining parameters of the pin schema are ignored|
-|mosi_pin|P16|the bidirectional data pin of the spi communication. Only the number of the pin is used, the remaining parameters of the pin schema are ignored|
-|csb_pin|P6|spi chip select pin to read/write registers. Only the number of the pin is used, the remaining parameters of the pin schema are ignored|
-|fcsb_pin|P26|spi chip select pin to read/write the fifo. The fifo is not used, but the pin is held high (deselected) during register access, so it must be the right pin. Only the number of the pin is used, the remaining parameters of the pin schema are ignored|
+|min_repeats|1|equal frames needed for a code. With 1, two, or a single one without any doubt at the end of the press. With 2, always two|
+|min_snr|0dB|ignore codes less than this above the noise. 0 takes all|
+|sclk_pin|P14|clock of the spi communication with the CMT2300A|
+|mosi_pin|P16|the bidirectional data pin of the spi communication|
+|csb_pin|P6|spi chip select pin to read/write registers|
+|fcsb_pin|P26|spi chip select pin to read/write the fifo. The fifo is not used, but the pin is held high (deselected) during register access, so it must be the right pin|
+
+Of `sclk_pin`, `mosi_pin`, `csb_pin` and `fcsb_pin` only the number is used. Before, `start_pulse_max` was
+10ms.
 
 ## frequency
 
@@ -84,12 +192,9 @@ the other bands use the same PA settings of 433.92MHz.
 
 Since the receiver is mostly useful to learn new buttons, it's better to
 leave it off and turn it on only when you want to start learning.
-There are two actions, `tuya_rf.turn_on_receiver` (to turn the receiver on)
-and `tuya_rf.turn_off_receiver` (to turn it off).
-Once the code is fixed to work with multiple instances of tuya_rf (currently
-it only allows one instance) you should specify the `receiver_id` in the
-action.
-
+`tuya_rf.turn_on_receiver` turns the receiver on, `tuya_rf.turn_off_receiver` turns it off.
+`tuya_rf.set_frequency` and [`tuya_rf.find_frequency`](#finding-the-frequency) are below.
+Only one tuya_rf is possible, so there is no need for a `receiver_id`.
 
 The frequency can also be changed at runtime with the `tuya_rf.set_frequency` action
 (the receiver, if active, is restarted on the new frequency):
@@ -105,6 +210,164 @@ button:
 
 `frequency` can also be a lambda returning the frequency in Hz.
 
+### finding the frequency
+
+Many remotes don't send on 433.92MHz. `tuya_rf.find_frequency` listens on one frequency after
+the other while you hold a button of the remote, and goes to the one where it was strongest:
+
+```yaml
+button:
+  - platform: template
+    name: "find the remote's frequency"
+    on_press:
+      - tuya_rf.find_frequency:
+```
+
+```
+[I][tuya_rf]: Looking for a remote from 433.00 to 434.80 MHz: hold its button for 8 s
+[D][tuya_rf]:    433.20 MHz  -98 dBm ##
+[D][tuya_rf]:    433.30 MHz  -58 dBm ################
+[D][tuya_rf]:    433.40 MHz  -50 dBm ##################
+[D][tuya_rf]:    433.50 MHz  -50 dBm ##################
+[D][tuya_rf]:    433.60 MHz  -81 dBm ########
+[I][tuya_rf]: Remote heard at about 433.45 MHz: -50 dBm, 56 dB above the noise
+[I][tuya_rf]: Using 433.45 MHz until the next restart; set `frequency:` to keep it
+```
+
+| variable | default | description |
+|--|--|--|
+|from, to|433.0MHz, 434.8MHz|the range, both in one of the bands of the CMT2300A. Make it at least 1MHz wide: what is quiet in it is taken for the noise|
+|step|100kHz|at least 8 and at most 100 steps in the range. The result is good to about half a step|
+|duration|8s|hold the button all the time|
+|tune|true|listen (and send) on the frequency found, until the next restart. If the receiver is off it stays off|
+
+For a remote on 315MHz:
+
+```yaml
+      - tuya_rf.find_frequency:
+          from: 314MHz
+          to: 316MHz
+```
+
+Nothing is received during the search. A send, `turn_on_receiver`, `turn_off_receiver` and
+`set_frequency` end it.
+
+## sensors
+
+```yaml
+sensor:
+  - platform: tuya_rf
+    signal_strength:   # of the last code, in dBm
+      name: "RF signal strength"
+    snr:               # how far that was above the noise, in dB: what min_snr is compared with
+      name: "RF signal to noise"
+    noise_floor:       # in dBm, once a minute while the receiver is on
+      name: "RF noise floor"
+```
+
+A remote close by comes in 40 dB or more above the noise. Below about 10 dB codes start to get lost,
+below 12 dB if the remote's pulses are very short (250 µs). At that edge a wrong code can come through:
+`min_repeats: 3` stops nearly all of them.
+
+## when the radio stops
+
+Every 5 seconds the receiver is checked, and restarted if the CMT2300A isn't in receive mode (it
+forgets everything when its supply dips). If that fails it is tried again every 60 seconds. A send that the radio refuses is tried once more, and
+the receiver goes on afterwards either way. Failures are logged and show as the component's
+warning status. A radio that isn't found when the device starts needs a restart.
+
+## how much better
+
+`bash tests/demo.sh` shows it without a radio at hand (it needs g++):
+
+```
+Simulated: one minute of noise (1.2 s recorded from a module, in a loop) and one press
+of a button, 10 dB above the noise.
+
+  The old receiver logs 6 codes:
+    -8910 281 -1313 344 -4283 736 -322 1663       ...  noise
+    -8910 281 -1313 344 -4283 736 -322 1663       ...  noise
+    -6080 1088 -416 320 -1184 352 -1152 320       ...  the button, 1 of 65 pulses wrong
+    -6909 313 -438 775 -3574 209 -3574 365        ...  noise
+    -9129 344 -3193 2370 -50000                   ...  noise
+    -7727 396 -780 2294 -644 374 -1441 373        ...  noise
+
+  The new receiver logs 1 code:
+    -6112 1081 -431 328 -1171 328 -1171 328       ...  the button
+```
+
+`bash tests/bench/run.sh` measures it, with both receivers on the same pulses:
+
+<!-- bench:start -->
+![Button presses received at falling signal levels](docs/receiver-bench.svg)
+
+A ceiling fan remote, 400 short presses (0.4 s) at each level:
+
+|signal over noise|received, old|received, new|wrong codes per 100 presses, old|new|code comes after, old|new|
+|--|--|--|--|--|--|--|
+|30 dB|100 %|100 %|0|0|471 ms|111 ms|
+|14 dB|100 %|100 %|0|0|468 ms|111 ms|
+|12 dB|80 %|100 %|20|0|468 ms|112 ms|
+|10 dB|16 %|100 %|84|0|467 ms|113 ms|
+|9 dB|1 %|100 %|99|0|467 ms|124 ms|
+|8 dB|0 %|89 %|100|6|-|169 ms|
+|7 dB|0 %|22 %|100|12|-|223 ms|
+
+Short taps, released anywhere between one and four frames, from a remote that stops there and then.
+A code takes two whole frames, so the shortest taps give nothing. A remote that sends exactly two
+is received in 99 % of presses at 30 dB and 89 % at 9 dB (old: 100 % and 7 %).
+
+|signal over noise|old: right|wrong|nothing|new: right|wrong|nothing|
+|--|--|--|--|--|--|--|
+|30 dB|12 %|88 %|0 %|72 %|0.2 %|28 %|
+|12 dB|12 %|88 %|0 %|72 %|0 %|28 %|
+|9 dB|0.5 %|100 %|0 %|73 %|0.2 %|26 %|
+|8 dB|0 %|100 %|0 %|49 %|3.5 %|48 %|
+
+A button held for 4 seconds in heavy noise can still give a wrong code next to the right one: 1 in
+100 presses at 9 dB, 26 at 8 dB. With `min_repeats: 3` it is 1 and 16.
+
+Nobody sending: 0 codes in 24 simulated hours, 10,867 with the old receiver. The noise is put together
+at random from 913 pulses (1.2 seconds) recorded from a real module, which is all there was, with a
+silence of about 90 ms every few seconds: that is what made the old receiver take noise for a code.
+
+19 recordings of real remotes from [rtl_433_tests](https://github.com/merbanan/rtl_433_tests), 20 times each with noise added
+(`tests/bench/recordings.txt` says which and how to repeat it):
+
+|signal over noise|received, old|received, new|
+|--|--|--|
+|30 dB|21.1 %|94.7 %|
+|20 dB|21.1 %|94.7 %|
+|16 dB|19.5 %|96.1 %|
+|14 dB|13.7 %|96.6 %|
+|12 dB|4.7 %|96.6 %|
+|10 dB|0.3 %|93.7 %|
+|8 dB|0.0 %|68.4 %|
+
+The old receiver does badly here even with a strong signal: it uses the last frame of a press, and
+most of these remotes stop in the middle of one. The new one gets 18 of the 19; the pulses of the
+last differ too much from its reference.
+<!-- bench:end -->
+
+What this is and isn't: the signal levels come from a model of the radio
+(`tests/bench/radio_model.h`) fitted to noise recorded from a real module, because the chip's
+demodulator isn't documented. The difference between the two columns is the point, the dB
+values won't match your room. The new receive path, the signal levels and `find_frequency`
+have not been measured on real hardware yet.
+
+## where the ideas come from
+
+| project | what was taken | where |
+|--|--|--|
+|[rtl_433](https://github.com/merbanan/rtl_433)|a short dropout is put back into its pulse; pulse widths are grouped to tell a code from noise; 16 pulses for a frame nothing confirms; the noise level as a slow estimate; signal to noise as a limit|`tuya_rf_receive.h`, `tuya_rf_signal.h`|
+|[esphome-nartis-rf-meter](https://github.com/latonita/esphome-nartis-rf-meter)|changing the frequency in standby by writing only the frequency registers; listening on several frequencies and comparing their strength; checking that the radio really reached receive mode|`RF_Retune()` in `radio.c`, `find_frequency`|
+|[anisyanka/cmt2300a](https://github.com/anisyanka/cmt2300a)|a reset and a fresh start when the chip doesn't do what it was told; the CMT2300A datasheet and AN142 in its docs|`ensure_receiving_()`, the retry in `send_internal()`|
+|[EasyCMT2300A](https://github.com/18252041625/EasyCMT2300A)|its RFPDK export names what the captured registers mean: signal strength is measured all the time, unfiltered|`RF_GetRssi()` in `radio.c`|
+
+Only ideas, no code. Not taken: the packet engine, FIFO, sync word and CRC the last three use (these
+remotes send plain on/off pulses the chip can't frame), their FSK register banks, and
+rtl_433's decoders for single devices.
+
 ## development
 
 Lint and format hooks run with [pre-commit](https://pre-commit.com):
@@ -115,6 +378,6 @@ radio sources are left in their original layout.
 pip install pre-commit && pre-commit install
 ```
 
-Tests: `bash tests/run_tests.sh` (host C++ tests) and
+Tests: `bash tests/run_tests.sh` (host C++ tests), `bash tests/bench/run.sh` (the comparison above) and
 `bash tests/run_config_tests.sh` (`esphome config` fixtures, needs esphome), or
-`pre-commit run --all-files --hook-stage manual`. CI runs all of them.
+`pre-commit run --all-files --hook-stage manual`. CI runs the host and config tests.

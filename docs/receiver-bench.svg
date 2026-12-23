@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 380" role="img" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Button presses received at falling signal levels, old and new receiver</title>
+<rect width="440" height="380" fill="#ffffff"/>
+<text x="16" y="28" fill="#191919" font-size="18" text-anchor="start" font-weight="600">Button presses received</text>
+<text x="16" y="48" fill="#666666" font-size="13" text-anchor="start" font-weight="400">Simulated radio, noise fitted to a real module,</text>
+<text x="16" y="66" fill="#666666" font-size="13" text-anchor="start" font-weight="400">400 presses at each level</text>
+<circle cx="21" cy="88" r="5" fill="#257de0"/>
+<text x="32" y="92" fill="#666666" font-size="13" text-anchor="start" font-weight="400">new receiver</text>
+<circle cx="151" cy="88" r="5" fill="#f47230"/>
+<text x="162" y="92" fill="#666666" font-size="13" text-anchor="start" font-weight="400">old receiver</text>
+<path d="M56 324.0H424" stroke="#c2c2c2"/>
+<text x="46" y="328" fill="#666666" font-size="13" text-anchor="end" font-weight="400">0 %</text>
+<path d="M56 274.5H424" stroke="#e7e7e7"/>
+<text x="46" y="278" fill="#666666" font-size="13" text-anchor="end" font-weight="400">25 %</text>
+<path d="M56 225.0H424" stroke="#e7e7e7"/>
+<text x="46" y="229" fill="#666666" font-size="13" text-anchor="end" font-weight="400">50 %</text>
+<path d="M56 175.5H424" stroke="#e7e7e7"/>
+<text x="46" y="180" fill="#666666" font-size="13" text-anchor="end" font-weight="400">75 %</text>
+<path d="M56 126.0H424" stroke="#e7e7e7"/>
+<text x="46" y="130" fill="#666666" font-size="13" text-anchor="end" font-weight="400">100 %</text>
+<text x="56" y="346" fill="#666666" font-size="13" text-anchor="middle" font-weight="400">6</text>
+<text x="130" y="346" fill="#666666" font-size="13" text-anchor="middle" font-weight="400">8</text>
+<text x="203" y="346" fill="#666666" font-size="13" text-anchor="middle" font-weight="400">10</text>
+<text x="277" y="346" fill="#666666" font-size="13" text-anchor="middle" font-weight="400">12</text>
+<text x="350" y="346" fill="#666666" font-size="13" text-anchor="middle" font-weight="400">14</text>
+<text x="424" y="346" fill="#666666" font-size="13" text-anchor="middle" font-weight="400">16</text>
+<text x="240" y="366" fill="#666666" font-size="13" text-anchor="middle" font-weight="400">signal over noise, dB</text>
+<polyline points="56.0,324.0 92.8,324.0 129.6,324.0 166.4,322.0 203.2,291.3 240.0,229.9 276.8,164.6 350.4,126.0 424.0,126.0" fill="none" stroke="#f47230" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="56.0" cy="324.0" r="4.5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="92.8" cy="324.0" r="4.5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="129.6" cy="324.0" r="4.5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="166.4" cy="322.0" r="4.5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="203.2" cy="291.3" r="4.5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="240.0" cy="229.9" r="4.5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="276.8" cy="164.6" r="4.5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="350.4" cy="126.0" r="4.5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="424.0" cy="126.0" r="4.5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<polyline points="56.0,323.6 92.8,279.5 129.6,147.8 166.4,126.0 203.2,126.0 240.0,126.0 276.8,126.0 350.4,126.0 424.0,126.0" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="56.0" cy="323.6" r="4.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="92.8" cy="279.5" r="4.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="129.6" cy="147.8" r="4.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="166.4" cy="126.0" r="4.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="203.2" cy="126.0" r="4.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="240.0" cy="126.0" r="4.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="276.8" cy="126.0" r="4.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="350.4" cy="126.0" r="4.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="424.0" cy="126.0" r="4.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="166" y="114" fill="#191919" font-size="13" text-anchor="middle" font-weight="600">100 %</text>
+<text x="166" y="310" fill="#191919" font-size="13" text-anchor="middle" font-weight="600">1 %</text>
+</svg>
