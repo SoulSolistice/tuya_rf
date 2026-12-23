@@ -1,0 +1,6 @@
+# A short end_pulse on its own: start_pulse_max follows it.
+packages:
+  base: !include _base.yaml
+
+tuya_rf:
+  end_pulse: 15ms

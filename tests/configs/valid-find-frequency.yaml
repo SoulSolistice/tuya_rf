@@ -1,0 +1,17 @@
+# Every option of the search, and none of them.
+packages:
+  base: !include _base.yaml
+
+tuya_rf:
+
+button:
+  - platform: template
+    name: "find"
+    on_press:
+      - tuya_rf.find_frequency:
+      - tuya_rf.find_frequency:
+          from: 314MHz
+          to: 316MHz
+          step: 50kHz
+          duration: 10s
+          tune: false

@@ -1,0 +1,13 @@
+# expect: 'to' must be above 'from'
+packages:
+  base: !include _base.yaml
+
+tuya_rf:
+
+button:
+  - platform: template
+    name: "find"
+    on_press:
+      - tuya_rf.find_frequency:
+          from: 434MHz
+          to: 433MHz

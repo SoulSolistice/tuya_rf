@@ -1,0 +1,14 @@
+# Signal strength and noise floor as sensors.
+packages:
+  base: !include _base.yaml
+
+tuya_rf:
+
+sensor:
+  - platform: tuya_rf
+    signal_strength:
+      name: "RF signal strength"
+    noise_floor:
+      name: "RF noise floor"
+    snr:
+      name: "RF signal to noise"

@@ -1,0 +1,14 @@
+# expect: must be in the same band
+packages:
+  base: !include _base.yaml
+
+tuya_rf:
+
+button:
+  - platform: template
+    name: "find"
+    on_press:
+      - tuya_rf.find_frequency:
+          from: 339MHz
+          to: 380MHz
+          step: 1MHz

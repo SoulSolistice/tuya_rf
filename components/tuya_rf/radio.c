@@ -143,3 +143,42 @@ int RF_Detect(void)
     CMT2300A_InitGpio();
     return CMT2300A_IsExist() ? 1 : 0;
 }
+
+/*! ********************************************************
+* @name    RF_Retune
+* @desc    Listens on the frequency last given to RF_SetFrequency
+*          without a reset: the frequency bank is written in
+*          standby and the PLL locks again on the way to rx, about
+*          1 ms instead of 30. Only after a successful StartRx.
+* @return  0 on success, 1 if standby, 2 if rx was not reached
+* *********************************************************/
+int RF_Retune(void)
+{
+    if (!CMT2300A_GoStby()) {
+        return 1;
+    }
+    CMT2300A_ConfigRegBank(CMT2300A_FREQUENCY_BANK_ADDR, s_frequencyBank, CMT2300A_FREQUENCY_BANK_SIZE);
+    return CMT2300A_GoRx() ? 0 : 2;
+}
+
+/*! ********************************************************
+* @name    RF_IsReceiving
+* @desc    Whether the chip is in rx mode. One that lost its
+*          supply for a moment, or its SPI connection, is not.
+* @return  1 if it is, 0 if not
+* *********************************************************/
+int RF_IsReceiving(void)
+{
+    return CMT2300A_GetChipStatus() == CMT2300A_STA_RX ? 1 : 0;
+}
+
+/*! ********************************************************
+* @name    RF_GetRssi
+* @desc    Signal strength in rx mode. The captured CUS_SYS11 (0x00)
+*          keeps the chip measuring all the time, unfiltered.
+* @return  dBm
+* *********************************************************/
+int RF_GetRssi(void)
+{
+    return CMT2300A_GetRssiDBm();
+}

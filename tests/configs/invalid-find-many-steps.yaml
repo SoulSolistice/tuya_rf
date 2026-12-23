@@ -1,0 +1,12 @@
+# expect: at most 100 are possible
+packages:
+  base: !include _base.yaml
+
+tuya_rf:
+
+button:
+  - platform: template
+    name: "find"
+    on_press:
+      - tuya_rf.find_frequency:
+          step: 10kHz
