@@ -95,6 +95,18 @@ For the IR part (to be used with the standard remote_receiver/remote_transmitter
 Keep in mind that the CMT2300A cannot transmit and receive at the same time, so it is normally set in RX mode (unless the receiver has been disabled). To transmit a code the CMT2300A is switched
 to TX mode, the code is sent, then it is switched back to RX mode (or to standby if the receiver has been disabled).
 
+## sending
+
+Two remotes at once and neither is understood, so a send first waits until no other one is heard, for
+`wait_for_quiet` at most. Everything else in the device waits as well while a code is sent.
+
+Interrupts are off only from the first pulse of a frame to its last, where the timing has to be exact.
+In the pauses between frames WiFi can work, which may make a pause a little longer, never shorter.
+For that a code should start or end with its pause, as every code in the log does.
+
+With the logger at `DEBUG` every send says how long it waited, and how long the radio took to
+switch from receiving to sending.
+
 ## code polarity
 
 Codes follow the remote_base convention: a positive value is a mark (carrier on), a
@@ -169,6 +181,7 @@ You can use the same configuration variables of the [remote_transmitter](https:/
 |end_pulse|50ms|the minimum duration of the ending pulse, must be greater than start_pulse_max|
 |min_repeats|1|equal frames needed for a code. With 1, two, or a single one without any doubt at the end of the press. With 2, always two|
 |min_snr|0dB|ignore codes less than this above the noise. 0 takes all|
+|wait_for_quiet|200ms|how long a send waits at most for another remote to finish, up to 1s. 0ms sends at once. Only while the receiver is on|
 |sclk_pin|P14|clock of the spi communication with the CMT2300A|
 |mosi_pin|P16|the bidirectional data pin of the spi communication|
 |csb_pin|P6|spi chip select pin to read/write registers|
@@ -272,8 +285,9 @@ below 12 dB if the remote's pulses are very short (250 µs). At that edge a wron
 ## when the radio stops
 
 Every 5 seconds the receiver is checked, and restarted if the CMT2300A isn't in receive mode (it
-forgets everything when its supply dips). If that fails it is tried again every 60 seconds. A send that the radio refuses is tried once more, and
-the receiver goes on afterwards either way. Failures are logged and show as the component's
+forgets everything when its supply dips). If that fails it is tried again every 60 seconds. Going
+from receiving to sending and back needs no reset; a radio that lost its settings or refuses gets one,
+and the receiver goes on afterwards either way. Failures are logged and show as the component's
 warning status. A radio that isn't found when the device starts needs a restart.
 
 ## how much better
@@ -361,7 +375,7 @@ have not been measured on real hardware yet.
 |--|--|--|
 |[rtl_433](https://github.com/merbanan/rtl_433)|a short dropout is put back into its pulse; pulse widths are grouped to tell a code from noise; 16 pulses for a frame nothing confirms; the noise level as a slow estimate; signal to noise as a limit|`tuya_rf_receive.h`, `tuya_rf_signal.h`|
 |[esphome-nartis-rf-meter](https://github.com/latonita/esphome-nartis-rf-meter)|changing the frequency in standby by writing only the frequency registers; listening on several frequencies and comparing their strength; checking that the radio really reached receive mode|`RF_Retune()` in `radio.c`, `find_frequency`|
-|[anisyanka/cmt2300a](https://github.com/anisyanka/cmt2300a)|a reset and a fresh start when the chip doesn't do what it was told; the CMT2300A datasheet and AN142 in its docs|`ensure_receiving_()`, the retry in `send_internal()`|
+|[anisyanka/cmt2300a](https://github.com/anisyanka/cmt2300a)|a reset and a fresh start when the chip doesn't do what it was told; the CMT2300A datasheet and AN142 in its docs|`ensure_receiving_()`, `start()` in `radio.c`|
 |[EasyCMT2300A](https://github.com/18252041625/EasyCMT2300A)|its RFPDK export names what the captured registers mean: signal strength is measured all the time, unfiltered|`RF_GetRssi()` in `radio.c`|
 
 Only ideas, no code. Not taken: the packet engine, FIFO, sync word and CRC the last three use (these

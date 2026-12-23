@@ -45,6 +45,7 @@ struct FakeChip {
   bool dead{false};  // SPI reads 0xFF, writes are lost
   int refuse_tx{0};  // ignore this many go_tx commands
   int refuse_rx{0};
+  bool hung{false};    // ignores go_tx and go_rx until it is reset
   int bank_errors{0};  // frequency changed while the PLL ran
   uint32_t resets{0};
   int rssi_dbm{-110};
@@ -64,10 +65,13 @@ struct FakeChip {
     if (addr == 0x7F && value == 0xFF) {
       this->brown_out();
       this->resets++;
+      this->hung = false;
       return;
     }
     if (addr == CMT2300A_CUS_MODE_CTL) {
-      if (value == CMT2300A_GO_TX && this->refuse_tx > 0) {
+      if (this->hung && (value == CMT2300A_GO_TX || value == CMT2300A_GO_RX)) {
+        // not done
+      } else if (value == CMT2300A_GO_TX && this->refuse_tx > 0) {
         this->refuse_tx--;
       } else if (value == CMT2300A_GO_RX && this->refuse_rx > 0) {
         this->refuse_rx--;
@@ -133,11 +137,23 @@ struct World {
   bool tx_level{false};
   bool tx_output{false};
   std::vector<std::pair<uint64_t, bool>> tx_edges;
+  uint8_t tx_regs[128]{};  // at the first of them
 
   void (*handler)(void *){nullptr};
   void *handler_arg{nullptr};
   int locks{0};
   bool pending{false}, in_interrupt{false};
+  uint64_t locked_at{0}, longest_lock{0};
+  // The clock of LibreTiny's Beken targets: ticks of 2 ms that come while interrupts
+  // are off are lost, all but one, until the SDK corrects its count in one step.
+  bool beken_clock{false};
+  uint64_t lag{0}, corrected_at{0};
+  uint32_t correct_after{2500};
+  uint64_t clock() {
+    if (this->locks == 0 && this->now >= this->corrected_at)
+      this->lag = 0;
+    return this->now - this->lag;
+  }
 
   size_t noise_at{0};
   uint64_t noise_until{0};
@@ -171,7 +187,19 @@ struct World {
         return;
     }
   }
+  void lock() {
+    if (this->locks++ == 0)
+      this->locked_at = this->now;
+  }
   void unlock() {
+    if (this->locks == 1) {
+      const uint64_t off = this->now - this->locked_at;
+      this->longest_lock = std::max(this->longest_lock, off);
+      if (this->beken_clock && off >= 4000) {
+        this->lag += off / 2000 * 2000 - 2000;
+        this->corrected_at = this->now + this->correct_after;
+      }
+    }
     if (--this->locks == 0 && this->pending) {
       this->pending = false;
       this->interrupt_();
@@ -258,7 +286,7 @@ void host_log(char level, const char *format, ...) {
 
 uint8_t tuya_sclk, tuya_mosi, tuya_csb, tuya_fcsb;
 extern "C" {
-uint32_t millis() { return static_cast<uint32_t>(world->now / 1000); }
+uint32_t millis() { return static_cast<uint32_t>(world->clock() / 1000); }
 void delay(uint32_t ms) { world->advance(ms * 1000ull); }
 void delayMicroseconds(uint32_t us) { world->advance(us); }
 void CMT2300A_InitGpio(void) {}
@@ -279,8 +307,9 @@ void Application::feed_wdt() {}
 uint32_t millis() { return ::millis(); }
 uint32_t micros() {
   world->advance(1);
-  return static_cast<uint32_t>(world->now);
+  return static_cast<uint32_t>(world->clock());
 }
+void delayMicroseconds(uint32_t us) { world->advance(us); }
 bool ISRInternalGPIOPin::digital_read() { return this->pin_ == RX_PIN && world->rx_level; }
 bool InternalGPIOPin::digital_read() { return this->pin_ == RX_PIN && world->rx_level; }
 void InternalGPIOPin::pin_mode(gpio::Flags flags) {
@@ -290,15 +319,18 @@ void InternalGPIOPin::pin_mode(gpio::Flags flags) {
 void InternalGPIOPin::digital_write(bool value) {
   if (this->pin_ != TX_PIN)
     return;
-  if (value != world->tx_level && world->tx_output && world->chip.state == CMT2300A_STA_TX)
+  if (value != world->tx_level && world->tx_output && world->chip.state == CMT2300A_STA_TX) {
+    if (world->tx_edges.empty())
+      std::memcpy(world->tx_regs, world->chip.regs, sizeof(world->tx_regs));
     world->tx_edges.emplace_back(world->now, value);
+  }
   world->tx_level = value;
 }
 void InternalGPIOPin::attach_(void (*func)(void *), void *arg) const {
   world->handler = func;
   world->handler_arg = arg;
 }
-InterruptLock::InterruptLock() { world->locks++; }
+InterruptLock::InterruptLock() { world->lock(); }
 InterruptLock::~InterruptLock() { world->unlock(); }
 }  // namespace esphome
 
@@ -612,6 +644,150 @@ static void test_learn_and_replay() {
     CHECK(std::abs(again[i] - copied[i]) <= 60);
 }
 
+// Interrupts are off from the first mark of a frame to its last, not in the pauses. And
+// the pauses are never shorter than asked, whenever the clock jumps.
+static void test_send_pauses() {
+  const Timings code = {-6042, 380, -1105, 1105, -380, 1105, -380, 1105, -380, 1105, -3000};
+  const uint32_t marks_us = 380 + 1105 + 4 * 1105 + 3 * 380;
+  for (uint32_t wait : {0u, 8000u}) {
+    for (uint32_t correct_after = 100; correct_after < 20000; correct_after += 700) {
+      Device d;
+      d.beken_clock = true;
+      d.correct_after = correct_after;
+      d.begin();
+      d.longest_lock = 0;
+      d.rf.transmit(code, 5, wait);
+      const Timings air = sent(d);
+      CHECK(air.size() == 5 * 10 - 1);
+      for (size_t i = 0; i < air.size(); i++) {
+        const bool pause = i % 10 == 9;
+        const int32_t want = pause ? -static_cast<int32_t>(3000 + wait + 6042) : code[i % 10 + 1];
+        CHECK(std::abs(air[i] - want) <= (pause ? 40 : 5) && (!pause || air[i] <= want));
+      }
+      CHECK(d.longest_lock < marks_us + 100);
+      CHECK(d.settled());
+    }
+  }
+  // Nothing but spaces: nothing is sent, and it ends.
+  Device silent;
+  silent.begin();
+  silent.rf.transmit({-6042, -1000}, 2, 0);
+  CHECK(silent.tx_edges.empty() && silent.settled());
+}
+
+// Going from receiving to sending and back leaves the chip as a reset and a full setup
+// would, only sooner. A chip that lost its registers still gets the full setup.
+static bool same_registers(const uint8_t *a, const uint8_t *b) {
+  bool same = true;
+  for (int addr = 0; addr <= CMT2300A_CUS_FIFO_CTL; addr++) {
+    if (addr == CMT2300A_CUS_MODE_CTL || a[addr] == b[addr])
+      continue;
+    std::printf("register 0x%02X: 0x%02X and 0x%02X\n", addr, a[addr], b[addr]);
+    same = false;
+  }
+  return same;
+}
+
+static void test_switch_without_reset() {
+  Device fresh;
+  fresh.begin();
+  uint8_t rx_regs[128];
+  std::memcpy(rx_regs, fresh.chip.regs, sizeof(rx_regs));
+  fresh.chip.brown_out();
+  fresh.rf.transmit(CODE, 1, 0);
+  CHECK(fresh.chip.resets == 2);
+  CHECK(close_to(sent(fresh), CODE) && fresh.settled());
+
+  Device quick;
+  quick.begin();
+  for (int i = 0; i < 3; i++) {
+    const uint64_t asked = quick.now;
+    quick.tx_edges.clear();
+    quick.rf.transmit(CODE, 1, 0);
+    CHECK(close_to(sent(quick), CODE) && quick.settled());
+    CHECK(quick.tx_edges.at(0).first - asked < 12000);
+    CHECK(same_registers(quick.tx_regs, fresh.tx_regs));
+    CHECK(same_registers(quick.chip.regs, rx_regs));
+  }
+  CHECK(quick.chip.resets == 1);
+
+  // The frequency may have changed since the chip was used last.
+  Device off(false);
+  off.begin();
+  off.rf.transmit(CODE, 1, 0);
+  off.rf.set_frequency(315000000);
+  off.rf.transmit(CODE, 1, 0);
+  CHECK(off.chip.resets == 1 && std::abs(off.chip.tx_mhz() - 315.0) < 0.0005);
+  off.rf.set_frequency(433920000);
+  off.rf.turn_on_receiver();
+  off.receiver = true;
+  CHECK(off.chip.resets == 1 && off.settled());
+
+  // One that needs a reset gets it, on the way to sending and on the way back.
+  Device hung_tx;
+  hung_tx.begin();
+  hung_tx.chip.hung = true;
+  hung_tx.rf.transmit(CODE, 1, 0);
+  CHECK(close_to(sent(hung_tx), CODE) && hung_tx.chip.resets == 2 && hung_tx.settled());
+  Device hung_rx(false);
+  hung_rx.begin();
+  hung_rx.rf.transmit(CODE, 1, 0);
+  hung_rx.chip.hung = true;
+  hung_rx.rf.turn_on_receiver();
+  hung_rx.receiver = true;
+  CHECK(hung_rx.chip.resets == 2 && hung_rx.settled() && !hung_rx.rf.status_has_warning());
+
+  // One that stopped receiving is not trusted, even with its registers in place.
+  Device stuck;
+  stuck.begin();
+  stuck.chip.state = CMT2300A_STA_STBY;
+  stuck.run(6000);
+  CHECK(stuck.chip.resets == 2 && stuck.settled());
+}
+
+// A send waits until another remote is done, wherever in its frame it is asked for.
+static void test_wait_for_quiet() {
+  for (uint32_t gap : {6042u, 10900u}) {
+    for (uint32_t into_ms = 10; into_ms < 130; into_ms += 7) {
+      Device d;
+      d.gap_us = gap;
+      d.begin();
+      d.noise = true;
+      d.run(400);
+      d.press(3);
+      d.run(into_ms);
+      CHECK(d.now < d.press_end);
+      d.rf.transmit(CODE, 1, 0);
+      CHECK(d.tx_edges.at(0).first > d.press_end - gap);
+      CHECK(d.tx_edges.at(0).first < d.press_end + 40000);
+      CHECK(d.settled());
+    }
+  }
+  // Not for ever, not when told not to, and not for noise.
+  for (uint32_t most : {200u, 50u, 0u}) {
+    Device held;
+    held.rf.set_wait_for_quiet(most);
+    held.begin();
+    held.noise = true;
+    held.run(400);
+    held.press(100);
+    held.run(20);
+    const uint64_t asked = held.now;
+    held.rf.transmit(CODE, 1, 0);
+    const uint64_t took = held.tx_edges.at(0).first - asked;
+    CHECK(took >= most * 1000 && took < most * 1000 + 12000);
+    CHECK(held.logged("Another remote is still sending") == (most > 0));
+    CHECK(held.settled());
+  }
+  Device alone;
+  alone.begin();
+  alone.noise = true;
+  alone.run(400);
+  const uint64_t asked = alone.now;
+  alone.rf.transmit(CODE, 1, 0);
+  CHECK(alone.tx_edges.at(0).first - asked < 12000);
+}
+
 static void test_send_failures() {
   // Refused once: the second try sends it.
   Device once;
@@ -801,7 +977,7 @@ static int every_order(int part, int parts) {
           searching = true;  // until it is noticed
           break;
         case REFUSE_TX:
-          d.chip.refuse_tx = 2;
+          d.chip.refuse_tx = 3;  // at once, after a reset, and once more
           d.rf.transmit({380, -1105, 1105, -380, 380}, 1, 0);
           d.chip.refuse_tx = 0;
           break;
@@ -905,6 +1081,9 @@ int main(int argc, char **) {
   test_send_from_automation();
   test_send();
   test_learn_and_replay();
+  test_send_pauses();
+  test_switch_without_reset();
+  test_wait_for_quiet();
   test_send_failures();
   test_radio_recovers();
   test_find_frequency();

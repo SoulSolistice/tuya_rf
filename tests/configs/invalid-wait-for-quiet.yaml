@@ -1,0 +1,6 @@
+# expect: value must be at most 1000ms
+packages:
+  base: !include _base.yaml
+
+tuya_rf:
+  wait_for_quiet: 2s

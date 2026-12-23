@@ -18,6 +18,7 @@ enum InterruptType : uint8_t { INTERRUPT_ANY_EDGE = 3 };
 
 uint32_t millis();
 uint32_t micros();
+void delayMicroseconds(uint32_t us);
 
 class ISRInternalGPIOPin {
  public:

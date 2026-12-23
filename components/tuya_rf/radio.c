@@ -23,6 +23,7 @@
 #include "cmt2300a_params_captured.h"
 #include "rf_frequency.h"
 #include <stddef.h>
+#include <string.h>
 
 /* Frequency bank actually written to the chip, defaults to the captured 433.92 MHz one */
 static uint8_t s_frequencyBank[CMT2300A_FREQUENCY_BANK_SIZE] = {
@@ -32,11 +33,16 @@ static uint8_t s_frequencyBank[CMT2300A_FREQUENCY_BANK_SIZE] = {
 /* PA power (CUS_TX8, CUS_TX9), defaults to the captured 433.92 MHz values */
 static uint8_t s_txPower[2] = { 0x37, 0x0A };
 
+/* The frequency bank the chip holds, and whether it was set up at all */
+static uint8_t s_chipFrequencyBank[CMT2300A_FREQUENCY_BANK_SIZE];
+static bool s_setUp = false;
+
 /*! ********************************************************
 * @name    RF_SetFrequency
 * @desc    Calculates the frequency bank and PA power for the given
 *          carrier frequency (rf_frequency.h, AN199).
-*          The new values are written at the next RF_Init.
+*          The new values are written at the next StartTx, StartRx
+*          or RF_Retune.
 * @param   freq_hz: carrier frequency in Hz
 * @return  0 on success, -1 if the frequency is out of range
 * *********************************************************/
@@ -48,22 +54,30 @@ int RF_SetFrequency(uint32_t freq_hz)
                                   s_frequencyBank, s_txPower);
 }
 
+/* In standby only: the PLL must not run. */
+static void write_frequency(void)
+{
+    CMT2300A_ConfigRegBank(CMT2300A_FREQUENCY_BANK_ADDR, s_frequencyBank, CMT2300A_FREQUENCY_BANK_SIZE);
+    CMT2300A_WriteReg(CMT2300A_CUS_TX8, s_txPower[0]);
+    CMT2300A_WriteReg(CMT2300A_CUS_TX9, s_txPower[1]);
+    memcpy(s_chipFrequencyBank, s_frequencyBank, sizeof(s_chipFrequencyBank));
+}
+
 int RF_Init(void)
 {
     uint8_t tmp;
     
+    s_setUp = false;
     CMT2300A_InitGpio();
 	CMT2300A_Init();
     
     /* Config registers */
     CMT2300A_ConfigRegBank(CMT2300A_CMT_BANK_ADDR       , g_cmt2300aCmtBank       , CMT2300A_CMT_BANK_SIZE       );
     CMT2300A_ConfigRegBank(CMT2300A_SYSTEM_BANK_ADDR    , g_cmt2300aSystemBank    , CMT2300A_SYSTEM_BANK_SIZE    );
-    CMT2300A_ConfigRegBank(CMT2300A_FREQUENCY_BANK_ADDR , s_frequencyBank         , CMT2300A_FREQUENCY_BANK_SIZE );
     CMT2300A_ConfigRegBank(CMT2300A_DATA_RATE_BANK_ADDR , g_cmt2300aDataRateBank  , CMT2300A_DATA_RATE_BANK_SIZE );
     CMT2300A_ConfigRegBank(CMT2300A_BASEBAND_BANK_ADDR  , g_cmt2300aBasebandBank  , CMT2300A_BASEBAND_BANK_SIZE  );
     CMT2300A_ConfigRegBank(CMT2300A_TX_BANK_ADDR        , g_cmt2300aTxBank        , CMT2300A_TX_BANK_SIZE        );
-    CMT2300A_WriteReg(CMT2300A_CUS_TX8, s_txPower[0]);
-    CMT2300A_WriteReg(CMT2300A_CUS_TX9, s_txPower[1]);
+    write_frequency();
     
     // xosc_aac_code[2:0] = 2
     tmp = (~0x07) & CMT2300A_ReadReg(CMT2300A_CUS_CMT10);
@@ -76,14 +90,81 @@ int RF_Init(void)
     }
     else
 	{
+        s_setUp = true;
         return 0;
     }
 }
 
-int StartTx() {
-     if (RF_Init()!=0) {
+/*! ********************************************************
+* @name    RF_SetUpAgain
+* @desc    Makes the next StartTx or StartRx reset the chip and
+*          write every register, for one that misbehaved.
+* *********************************************************/
+void RF_SetUpAgain(void)
+{
+    s_setUp = false;
+}
+
+/* Brings a chip that still holds its settings to standby, on the frequency last given
+ * to RF_SetFrequency. One that lost its supply has lost its frequency bank as well,
+ * and one that is not there reads 0xFF. */
+static bool standby_with_settings(void)
+{
+    uint8_t i;
+
+    if (!s_setUp) {
+        return false;
+    }
+    for (i = 0; i < CMT2300A_FREQUENCY_BANK_SIZE; i++) {
+        if (CMT2300A_ReadReg(CMT2300A_FREQUENCY_BANK_ADDR + i) != s_chipFrequencyBank[i]) {
+            return false;
+        }
+    }
+    if (!CMT2300A_GoStby()) {
+        return false;
+    }
+    write_frequency();
+    return true;
+}
+
+/* From standby to tx or rx: 0, or 2 if the chip does not get there */
+static int go_tx(void);
+static int go_rx(void);
+
+/* A reset and all the registers take about 30 ms, most of it the wait after the reset.
+ * That is only needed when the chip has lost them or does not do what it is told. */
+static int start(int (*go)(void))
+{
+    int res;
+
+    if (standby_with_settings() && go() == 0) {
+        return 0;
+    }
+    if (RF_Init() != 0) {
         return 1;
-	}
+    }
+    res = go();
+    s_setUp = res == 0;
+    return res;
+}
+
+int StartTx(void)
+{
+    return start(go_tx);
+}
+
+int StartRx(void)
+{
+    return start(go_rx);
+}
+
+static int go_tx(void) {
+    /* What go_rx changes goes back to what it is after RF_Init. */
+    CMT2300A_EnableInterrupt(0);
+    CMT2300A_ConfigInterrupt(CMT2300A_INT_SEL_RX_ACTIVE, CMT2300A_INT_SEL_RX_ACTIVE);
+    CMT2300A_EnableFifoMerge(false);
+    CMT2300A_WriteReg(CMT2300A_CUS_PKT29, g_cmt2300aBasebandBank[CMT2300A_CUS_PKT29 - CMT2300A_BASEBAND_BANK_ADDR]);
+
     CMT2300A_WriteReg(CMT2300A_CUS_SYS2,0); //???? 
     CMT2300A_ConfigGpio(CMT2300A_GPIO1_SEL_DOUT | CMT2300A_GPIO3_SEL_DIN | CMT2300A_GPIO2_SEL_INT2);
 	CMT2300A_EnableTxDin(true);    
@@ -99,10 +180,8 @@ int StartTx() {
 }
  
 
-int StartRx() {
-    if (RF_Init()!=0) {
-        return 1;
-	}
+static int go_rx(void) {
+    CMT2300A_EnableTxDin(false);  /* GPIO1 is an output again */
 
     CMT2300A_ConfigGpio (CMT2300A_GPIO1_SEL_INT1 | CMT2300A_GPIO2_SEL_INT2 | CMT2300A_GPIO3_SEL_DOUT);
 	CMT2300A_ConfigInterrupt(CMT2300A_INT_SEL_TX_DONE, CMT2300A_INT_SEL_PKT_OK);
@@ -157,7 +236,7 @@ int RF_Retune(void)
     if (!CMT2300A_GoStby()) {
         return 1;
     }
-    CMT2300A_ConfigRegBank(CMT2300A_FREQUENCY_BANK_ADDR, s_frequencyBank, CMT2300A_FREQUENCY_BANK_SIZE);
+    write_frequency();
     return CMT2300A_GoRx() ? 0 : 2;
 }
 

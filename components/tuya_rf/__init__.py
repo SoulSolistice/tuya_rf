@@ -36,6 +36,7 @@ CONF_FCSB_PIN = "fcsb_pin"
 CONF_RECEIVER_ID = "receiver_id"
 CONF_MIN_REPEATS = "min_repeats"
 CONF_MIN_SNR = "min_snr"
+CONF_WAIT_FOR_QUIET = "wait_for_quiet"
 CONF_TUNE = "tune"
 
 
@@ -293,6 +294,11 @@ CONFIG_SCHEMA = cv.All(
                 ),
                 cv.Optional(CONF_MIN_REPEATS, default=1): cv.int_range(min=1, max=10),
                 cv.Optional(CONF_MIN_SNR, default="0dB"): cv.All(cv.decibel, cv.float_range(min=0, max=60)),
+                cv.Optional(CONF_WAIT_FOR_QUIET, default="200ms"): cv.All(
+                    cv.positive_time_period_milliseconds,
+                    # Nothing else runs meanwhile.
+                    cv.Range(max=TimePeriod(milliseconds=1000)),
+                ),
             }
         ).extend(cv.COMPONENT_SCHEMA)
     ),
@@ -344,4 +350,5 @@ async def to_code(config):
     cg.add(var.set_end_pulse_us(config[CONF_END_PULSE]))
     cg.add(var.set_min_repeats(config[CONF_MIN_REPEATS]))
     cg.add(var.set_min_snr(int(round(config[CONF_MIN_SNR]))))
+    cg.add(var.set_wait_for_quiet(config[CONF_WAIT_FOR_QUIET]))
     cg.add(var.set_initial_frequency(int(round(config[CONF_FREQUENCY]))))

@@ -20,11 +20,18 @@ static const char *const TAG = "tuya_rf";
 // How often the signal strength is read while receiving. One reading takes the
 // bit-banged SPI about 0.1 ms.
 static constexpr uint32_t LEVEL_INTERVAL_MS = 5;
-// How often to say that something strong was heard without a code in it, and what is
-// strong.
+// Above the noise by this much is a remote sending.
+static constexpr int REMOTE_ABOVE_NOISE = 15;
+// How often to say that something strong was heard without a code in it.
 static constexpr uint32_t REPORT_INTERVAL_MS = 5000;
-static constexpr int REPORT_ABOVE_NOISE = 15;
 static constexpr uint32_t REPORT_PAUSE_MS = 60000;  // there are other remotes around
+// Before a send: levels are read about every 0.5 ms. Without a remote in the last
+// BUSY_MEMORY_MS a few are enough to notice one, no remote is silent for that long
+// inside a frame. After one, it takes more than the pause between two of its frames.
+static constexpr uint32_t QUIET_SAMPLE_US = 400;
+static constexpr uint32_t QUIET_SAMPLES = 6;
+static constexpr uint32_t QUIET_SAMPLES_AFTER_REMOTE = 30;
+static constexpr uint32_t BUSY_MEMORY_MS = 100;
 // How often to look whether the radio still receives, and how long to leave one
 // alone that does not come back.
 static constexpr uint32_t CHECK_INTERVAL_MS = 5000;
@@ -182,6 +189,9 @@ void TuyaRfComponent::dump_config() {
   if (this->min_snr_ > 0) {
     ESP_LOGCONFIG(TAG, "  Ignore codes less than %d dB above the noise", this->min_snr_);
   }
+  if (this->wait_for_quiet_ms_ > 0) {
+    ESP_LOGCONFIG(TAG, "  Before a send, wait for other remotes: up to %" PRIu32 " ms", this->wait_for_quiet_ms_);
+  }
   if (this->receiver_disabled_) {
     ESP_LOGCONFIG(TAG, "  Receiver disabled");
   } else {
@@ -253,7 +263,10 @@ bool TuyaRfComponent::start_rx_(bool same_press) {
 }
 
 void TuyaRfComponent::go_standby_() {
-  this->radio_result_(CMT2300A_GoStby() ? 0 : 2, "It is set up again when it is used next");
+  const bool ok = CMT2300A_GoStby();
+  if (!ok)
+    RF_SetUpAgain();
+  this->radio_result_(ok ? 0 : 2, "It is set up again when it is used next");
 }
 
 // Drops everything recorded and decoded so far. Whatever the pin did while the
@@ -272,12 +285,50 @@ void TuyaRfComponent::restart_reception_(bool same_press) {
   this->level_.restart_peak();
 }
 
+// With interrupts enabled: WiFi and the RTOS keep running, which can make it longer.
+// Never shorter, and not with micros(): on LibreTiny's Beken targets it loses the time
+// interrupts were off for a frame, and gets it back in one step whenever the SDK
+// corrects its tick count, as in the middle of this wait. delayMicroseconds() reads the
+// hardware timer. In steps, because beyond the timer's period of 2 ms it can miss its
+// end.
 void TuyaRfComponent::wait_us_(uint32_t usec) {
-  // With interrupts enabled: WiFi and the RTOS keep running.
-  const uint32_t end = micros() + usec;
-  while (!timing::time_reached(micros(), end)) {
+  while (usec > 0) {
+    const uint32_t step = std::min<uint32_t>(usec, 1000);
+    delayMicroseconds(step);
+    usec -= step;
     App.feed_wdt();
   }
+}
+
+// Reads the signal strength, and notes a remote that is sending.
+int TuyaRfComponent::sample_level_() {
+  const int dbm = RF_GetRssi();
+  if (this->level_.known() && dbm - this->level_.noise_floor() >= REMOTE_ABOVE_NOISE) {
+    this->last_busy_ = millis();
+    this->was_busy_ = true;
+  }
+  return dbm;
+}
+
+// Two remotes at once and neither is understood: lets another one finish first, for
+// wait_for_quiet at most. Returns the milliseconds it took.
+uint32_t TuyaRfComponent::wait_for_quiet_() {
+  if (this->wait_for_quiet_ms_ == 0 || this->receiver_disabled_ || !this->level_.known() || !RF_IsReceiving())
+    return 0;
+  const uint32_t start = millis();
+  this->was_busy_ = this->was_busy_ && start - this->last_busy_ < BUSY_MEMORY_MS;
+  // Counted in samples, not in time: see wait_us_() about the clock.
+  for (uint32_t quiet = 0; quiet < (this->was_busy_ ? QUIET_SAMPLES_AFTER_REMOTE : QUIET_SAMPLES);) {
+    if (millis() - start >= this->wait_for_quiet_ms_) {
+      ESP_LOGD(TAG, "Another remote is still sending after %" PRIu32 " ms, not waiting any longer",
+               this->wait_for_quiet_ms_);
+      break;
+    }
+    const int above = this->sample_level_() - this->level_.noise_floor();
+    quiet = above >= REMOTE_ABOVE_NOISE ? 0 : quiet + 1;
+    this->wait_us_(QUIET_SAMPLE_US);
+  }
+  return millis() - start;
 }
 
 void IRAM_ATTR TuyaRfComponent::send_internal(uint32_t send_times, uint32_t send_wait) {
@@ -285,6 +336,18 @@ void IRAM_ATTR TuyaRfComponent::send_internal(uint32_t send_times, uint32_t send
     return;
   ESP_LOGD(TAG, "Sending remote code...");
   this->end_scan_(false);  // it left its own frequency in the radio
+
+  // Spaces before the first mark and after the last need no exact timing.
+  const auto &items = this->RemoteTransmitterBase::temp_.get_data();
+  size_t first = 0, last = items.size();
+  uint32_t space_before = 0, space_after = 0;
+  while (first < last && !polarity::tx_carrier_on(items[first]))
+    space_before -= items[first++];
+  while (last > first && !polarity::tx_carrier_on(items[last - 1]))
+    space_after -= items[--last];
+
+  const uint32_t waited = this->wait_for_quiet_();
+  const uint32_t started = millis();
 
   // Radio setup runs with interrupts enabled: RF_Init() waits with delay() and
   // millis() based timeouts, which need the RTOS tick.
@@ -299,19 +362,23 @@ void IRAM_ATTR TuyaRfComponent::send_internal(uint32_t send_times, uint32_t send
       this->status_set_warning();
     return;
   }
+  const uint32_t switched = millis() - started;
   // GPIO1 is the radio's DIN now; the pull-down held it low (carrier off) so far.
   this->tx_pin_drive_(true);
 
   // Lead-in with the carrier off; the timing of this gap is not critical.
   this->wait_us_(4700 - 2200);
   for (uint32_t i = 0; i < send_times; i++) {
+    // Dumped codes start with the gap between two frames: time for WiFi.
+    this->wait_us_(space_before);
     {
-      // Interrupts off for one frame only, where the edges need exact timing,
-      // never across repeats or gaps. Re-anchored every frame: on LibreTiny's
-      // Beken targets micros() can jump when interrupts come back on.
+      // Interrupts off from the first mark of a frame to its last only, where the
+      // edges need exact timing. Re-anchored every frame, see wait_us_() about the
+      // clock.
       InterruptLock lock;
       this->target_time_ = 0;
-      for (int32_t item : this->RemoteTransmitterBase::temp_.get_data()) {
+      for (size_t k = first; k < last; k++) {
+        const int32_t item = items[k];
         if (polarity::tx_carrier_on(item)) {
           this->mark_(item);
         } else {
@@ -321,8 +388,7 @@ void IRAM_ATTR TuyaRfComponent::send_internal(uint32_t send_times, uint32_t send
       }
       this->space_(0);  // the last item ends: carrier off
     }
-    if (i + 1 < send_times && send_wait > 0)
-      this->wait_us_(send_wait);
+    this->wait_us_(space_after + (i + 1 < send_times ? send_wait : 0));
   }
   this->wait_us_(2000);
 
@@ -334,6 +400,8 @@ void IRAM_ATTR TuyaRfComponent::send_internal(uint32_t send_times, uint32_t send
     // An automation may have sent this because a code came in, its button still held.
     this->start_rx_(true);
   }
+  ESP_LOGD(TAG, "Sent. Waited %" PRIu32 " ms for other remotes, the radio took %" PRIu32 " ms to switch", waited,
+           switched);
 }
 
 /*
@@ -369,7 +437,7 @@ void TuyaRfComponent::receive_() {
   const uint32_t now = millis();
   if (now - this->last_level_ >= LEVEL_INTERVAL_MS) {
     this->last_level_ = now;
-    const int dbm = RF_GetRssi();
+    const int dbm = this->sample_level_();
     this->level_.sample(dbm);
     if (this->level_.known())
       this->strongest_ = std::max(this->strongest_, dbm - this->level_.noise_floor());
@@ -416,7 +484,7 @@ void TuyaRfComponent::report_unheard_() {
   if (now - this->last_report_ < REPORT_INTERVAL_MS)
     return;
   this->last_report_ = now;
-  if (!this->heard_code_ && this->strongest_ >= REPORT_ABOVE_NOISE && this->may_say_()) {
+  if (!this->heard_code_ && this->strongest_ >= REMOTE_ABOVE_NOISE && this->may_say_()) {
     ESP_LOGI(TAG,
              "Something %d dB above the noise was heard, but no code in it. If that was your remote, see "
              "\"if a remote isn't received\" in the README",
@@ -472,6 +540,7 @@ void TuyaRfComponent::ensure_receiving_() {
     return;
   ESP_LOGW(TAG, "Radio: not receiving any more, restarting it");
   this->status_set_warning();  // until start_rx_() reports it working again
+  RF_SetUpAgain();
   this->start_rx_();
 }
 

@@ -56,6 +56,7 @@ class TuyaRfComponent : public remote_base::RemoteTransmitterBase,
   void set_end_pulse_us(uint32_t end_pulse_us) { this->end_pulse_us_ = end_pulse_us; }
   void set_min_repeats(uint32_t min_repeats) { this->min_repeats_ = min_repeats; }
   void set_min_snr(int min_snr) { this->min_snr_ = min_snr; }
+  void set_wait_for_quiet(uint32_t ms) { this->wait_for_quiet_ms_ = ms; }
 #ifdef USE_SENSOR
   void set_signal_strength_sensor(sensor::Sensor *sensor) { this->signal_strength_sensor_ = sensor; }
   void set_snr_sensor(sensor::Sensor *sensor) { this->snr_sensor_ = sensor; }
@@ -78,6 +79,8 @@ class TuyaRfComponent : public remote_base::RemoteTransmitterBase,
 
   void await_target_time_();
   void wait_us_(uint32_t usec);
+  uint32_t wait_for_quiet_();
+  int sample_level_();
   bool radio_result_(int res, const char *next);
   void go_standby_();
   bool start_rx_(bool same_press = false);
@@ -115,6 +118,7 @@ class TuyaRfComponent : public remote_base::RemoteTransmitterBase,
 
   uint32_t min_repeats_{1};
   int min_snr_{0};
+  uint32_t wait_for_quiet_ms_{200};
 
   bool transmitting_{false};
   std::unique_ptr<int32_t[]> buffer_;  // allocated the first time the receiver is on
@@ -122,6 +126,8 @@ class TuyaRfComponent : public remote_base::RemoteTransmitterBase,
   signal::SignalLevel level_;
   uint32_t last_frame_{0};   // decoder_.frames() when the peak level was restarted
   uint32_t last_level_{0};   // millis() of the last level sample
+  uint32_t last_busy_{0};    // millis() when a remote was last heard sending
+  bool was_busy_{false};     // whether last_busy_ means anything
   uint32_t last_check_{0};   // millis() of the last look at the radio
   uint32_t last_report_{0};  // millis() when report_unheard_() last looked
   int strongest_{0};         // dB above the noise since then

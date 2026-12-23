@@ -5,3 +5,4 @@ tuya_rf:
   filter: 150us
   min_repeats: 2
   min_snr: 6dB
+  wait_for_quiet: 0ms

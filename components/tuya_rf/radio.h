@@ -32,6 +32,7 @@ int StartTx(void);
 int StartRx(void);
 int RF_Detect(void);
 int RF_Retune(void);
+void RF_SetUpAgain(void);
 int RF_IsReceiving(void);
 int RF_GetRssi(void);
 
