@@ -40,8 +40,18 @@ binary_sensor:
 #rf transmitter and receiver
 tuya_rf:
   id: rf
-  receiver_disabled: true
+  receiver_disabled: true  # press "turn on receiver" to learn a remote, or set it to false
   dump: raw
+
+#how strong the last code was, and the noise
+sensor:
+  - platform: tuya_rf
+    signal_strength:
+      name: rf signal strength
+    snr:
+      name: rf signal to noise
+    noise_floor:
+      name: rf noise floor
 
 #for the ir leds
 remote_transmitter:
@@ -82,6 +92,12 @@ button:
       sorting_weight: 1020
     on_press:
       - tuya_rf.turn_on_receiver:
+  - platform: template
+    name: find the remote's frequency
+    web_server:
+      sorting_weight: 1030
+    on_press:
+      - tuya_rf.find_frequency:  # hold a button of the remote for 8 seconds
   - platform: template
     name: play-pause
     web_server:
