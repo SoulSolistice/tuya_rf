@@ -1,0 +1,47 @@
+# Recordings of https://github.com/merbanan/rtl_433_tests for receiver_bench --play.
+#
+#   python tests/bench/truth.py FILES     finds the code of each, without either receiver
+#   bash tests/bench/run.sh --play FILES  plays them to both
+#
+# All .cu8 files of seven folders of 433 MHz remotes that repeat their code. 19 are
+# used. 12 are not: truth.py found no code in them that comes three times, so there
+# is nothing to compare with. It looks for frames 4.5 to 20 ms apart, as the receiver does;
+# remotes with other gaps are not covered.
+
+# HT680_remote/gfile002.cu8 never counts as received: the first pulse of its frames is a
+# quarter shorter than the others like it, and the receiver evens that out.
+
+# used
+tests/EV1527-Universal-Remote/g018_433.92M_250k.cu8
+tests/EV1527-Universal-Remote/g019_433.92M_250k.cu8
+tests/EV1527-Universal-Remote/g020_433.92M_250k.cu8
+tests/EV1527-Universal-Remote/g021_433.92M_250k.cu8
+tests/EV1527-Universal-Remote/g026_433.92M_250k.cu8
+tests/EV1527-Universal-Remote/g027_433.92M_250k.cu8
+tests/HT680_remote/gfile001.cu8
+tests/HT680_remote/gfile002.cu8
+tests/Kerui-D026/01/gfile001.cu8
+tests/Kerui-D026/01/gfile002.cu8
+tests/Kerui-D026/01/gfile003.cu8
+tests/akhan_remote/01/gfile002.cu8
+tests/akhan_remote/01/gfile004.cu8
+tests/chuango/01/gfile001.cu8
+tests/chuango/01/gfile002.cu8
+tests/chuango/01/gfile003.cu8
+tests/chuango/02/gfile002.cu8
+tests/chuango/02/gfile015.cu8
+tests/chuango/02/gfile020.cu8
+
+# not used
+tests/EV1527-Universal-Remote/g024_433.92M_250k.cu8
+tests/EV1527-Universal-Remote/g025_433.92M_250k.cu8
+tests/akhan_remote/01/gfile001.cu8
+tests/akhan_remote/01/gfile003.cu8
+tests/generic-4ch-black-remote-433mhz/01/g001_433.92M_250k.cu8
+tests/generic-4ch-black-remote-433mhz/01/g002_433.92M_250k.cu8
+tests/generic-4ch-black-remote-433mhz/01/g003_433.92M_250k.cu8
+tests/generic-4ch-black-remote-433mhz/01/g004_433.92M_250k.cu8
+tests/generic-4ch-black-remote-433mhz/01/g005_433.92M_250k.cu8
+tests/generic-4ch-black-remote-433mhz/01/g006_433.92M_250k.cu8
+tests/generic-4ch-black-remote-433mhz/01/g007_433.92M_250k.cu8
+tests/generic-4ch-black-remote-433mhz/01/g008_433.92M_250k.cu8
