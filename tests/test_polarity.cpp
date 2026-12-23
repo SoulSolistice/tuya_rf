@@ -4,15 +4,15 @@
 //
 // remote_base: positive = mark (carrier on), negative = space (carrier off).
 // A frame encoded that way is sent through the transmit mapping, a model of the
-// receiver hardware, the ISR's acceptance rule and the receive decoding; it
-// must come back unchanged. Flipping either direction fails it.
+// receiver hardware and the receive path (tuya_rf_receive.h); it must come back
+// unchanged. Flipping either direction fails it.
 //
-// Hardware model: the receiver ISR sees carrier on as level 0 and carrier off
-// as level 1. Confirmed on a Tuya S11 (T1-U + SH4): before the fix, dumps
+// Hardware model: rx_pin is high while the carrier is on. Confirmed on a Tuya S11 (T1-U + SH4): before the fix, dumps
 // replayed only with their own signs, and an rc_switch frame sent by
 // remote_base reached the device only with every sign flipped.
 
 #include "tuya_rf_polarity.h"
+#include "tuya_rf_receive.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -30,23 +30,7 @@ static int failures = 0;
     } \
   } while (0)
 
-// The ISR (tuya_rf_libretiny.cpp, gpio_intr) without the pin and the clock.
-struct IsrModel {
-  std::vector<uint32_t> buffer;
-  uint32_t write_at;
-  uint32_t read_at;
-  IsrModel(uint32_t size, uint32_t start) : buffer(size, 0), write_at(start), read_at(start) {}
-  void edge(bool level, uint32_t now) {
-    const uint32_t next = (write_at + 1) % buffer.size();
-    if (!isr_accepts(level, next))
-      return;
-    if (next == read_at)
-      return;
-    buffer[write_at = next] = now;
-  }
-};
-
-static bool rx_level(bool carrier_on) { return !carrier_on; }
+static bool rx_pin(bool carrier_on) { return carrier_on; }
 
 // remote_base frame as tuya_rf captures it: the start gap, 24 bits of a
 // fixed-code remote (base 250 us, zero = 1:3, one = 3:1), the last mark.
@@ -66,28 +50,30 @@ static std::vector<int32_t> capture_frame() {
   return f;
 }
 
-// Transmit `frame`, receive it into a ring buffer starting at `start`, decode
-// it as loop() does from the edge that starts the start gap to the edge that
-// starts the end gap.
-static std::vector<int32_t> round_trip(const std::vector<int32_t> &frame, uint32_t size, uint32_t start,
-                                       int32_t *end_sign) {
-  IsrModel isr(size, start);
-  // Idle on a mark (level 0, as set_receiver() aligns the indexes), then the frame.
+// Transmits `frame` twice and a silence, and returns what the receiver makes of it.
+static std::vector<int32_t> round_trip(const std::vector<int32_t> &frame) {
+  std::vector<int32_t> ring(256);
+  esphome::tuya_rf::receive::EdgeRecorder recorder;
+  recorder.set_buffer(ring.data(), ring.size());
+  esphome::tuya_rf::receive::CodeDecoder decoder;
   uint32_t now = 1000;
-  std::vector<uint32_t> edge_index;
-  for (int32_t item : frame) {
-    isr.edge(rx_level(tx_carrier_on(item)), now);
-    edge_index.push_back(isr.write_at);
+  recorder.reset(now, rx_carrier_on(rx_pin(false)));
+  std::vector<int32_t> air{300};  // something before the first gap
+  air.insert(air.end(), frame.begin(), frame.end());
+  air.insert(air.end(), frame.begin(), frame.end());
+  air.push_back(-60000);
+  for (int32_t item : air) {
+    recorder.edge(now, rx_carrier_on(rx_pin(tx_carrier_on(item))));
     now += static_cast<uint32_t>(std::abs(item));
   }
-  isr.edge(rx_level(false), now);  // the end gap starts
-  edge_index.push_back(isr.write_at);
-
+  recorder.edge(now, rx_carrier_on(rx_pin(true)));
+  recorder.settle(now + 100, rx_carrier_on(rx_pin(true)));
   std::vector<int32_t> out;
-  uint32_t read_at = edge_index.front();
-  *end_sign = ring_to_timings(isr.buffer, size, read_at, edge_index.back(),
-                              [&](int32_t t, uint32_t, uint32_t) { out.push_back(t); });
-  CHECK(read_at == edge_index.back());
+  int32_t timing;
+  while (recorder.pop(timing)) {
+    if (decoder.feed(timing))
+      out = decoder.code();
+  }
   return out;
 }
 
@@ -96,20 +82,11 @@ int main() {
   CHECK(tx_carrier_on(250));
   CHECK(!tx_carrier_on(-250));
 
-  // Receive: the start gap ends on an even index and is a space.
-  CHECK(rx_sign(2) == -1);
-  CHECK(rx_sign(3) == 1);
-
-  const std::vector<int32_t> frame = capture_frame();
-  // An even start index means the last stored edge went to level 0 (a mark), as
-  // set_receiver() aligns it. 62: the frame wraps around the 64-entry ring.
-  for (uint32_t start : {0u, 62u}) {
-    int32_t end_sign = 0;
-    const std::vector<int32_t> got = round_trip(frame, 64, start, &end_sign);
-    CHECK(got == frame);
-    CHECK(!got.empty() && got.front() < 0);  // a capture starts with the (negative) gap
-    CHECK(end_sign == -1);                   // the synthetic end pulse is a gap too
-  }
+  std::vector<int32_t> want = capture_frame();
+  const std::vector<int32_t> got = round_trip(want);
+  CHECK(!got.empty() && got.front() < 0);  // a capture starts with the (negative) gap
+  want.push_back(-50000);                  // the synthetic end pulse is a gap too
+  CHECK(got == want);
 
   if (failures) {
     std::printf("%d check(s) failed\n", failures);

@@ -4,7 +4,9 @@
 #include "radio.h"
 #include "tuya_rf_polarity.h"
 #include "tuya_rf_timing.h"
+#include <algorithm>
 #include <cinttypes>
+#include <cstdio>
 #include <new>
 #ifdef USE_LIBRETINY
 
@@ -13,36 +15,57 @@ namespace tuya_rf {
 
 static const char *const TAG = "tuya_rf";
 
+#define UNSUPPORTED_FREQUENCY "The CMT2300A cannot use %.3f MHz, only 126.33-170, 189.5-340, 379-510 and 758-1020 MHz"
+
+// How often the signal strength is read while receiving. One reading takes the
+// bit-banged SPI about 0.1 ms.
+static constexpr uint32_t LEVEL_INTERVAL_MS = 5;
+// How often to say that something strong was heard without a code in it, and what is
+// strong.
+static constexpr uint32_t REPORT_INTERVAL_MS = 5000;
+static constexpr int REPORT_ABOVE_NOISE = 15;
+static constexpr uint32_t REPORT_PAUSE_MS = 60000;  // there are other remotes around
+// How often to look whether the radio still receives, and how long to leave one
+// alone that does not come back.
+static constexpr uint32_t CHECK_INTERVAL_MS = 5000;
+static constexpr uint32_t CHECK_INTERVAL_FAILED_MS = 60000;
+#ifdef USE_SENSOR
+static constexpr uint32_t NOISE_FLOOR_INTERVAL_MS = 60000;
+#endif
+// How long find_frequency listens on one step: longer than most remotes pause between
+// two frames. It comes back to every step several times.
+static constexpr uint32_t SCAN_STEP_MS = 25;
+
 void IRAM_ATTR HOT RemoteReceiverComponentStore::gpio_intr(RemoteReceiverComponentStore *arg) {
-  const uint32_t now = micros();
-  // If the lhs is 1 (rising edge) we should write to an uneven index and vice versa
-  const uint32_t next = (arg->buffer_write_at + 1) % arg->buffer_size;
-  const bool level = !arg->pin.digital_read();
-  if (!polarity::isr_accepts(level, next))
-    return;
+  arg->recorder.edge(micros(), polarity::rx_carrier_on(arg->pin.digital_read()));
+}
 
-  // If next is buffer_read, we have hit an overflow
-  if (next == arg->buffer_read_at)
-    return;
-
-  const uint32_t last_change = arg->buffer[arg->buffer_write_at];
-  const uint32_t time_since_change = now - last_change;
-  if (time_since_change <= arg->filter_us)
-    return;
-
-  arg->buffer[arg->buffer_write_at = next] = now;
+// Whether there is a radio. Without one ESPHome does not run loop(), so nothing that is
+// started here would ever come to an end.
+bool TuyaRfComponent::usable_() {
+  if (!this->is_failed())
+    return true;
+  ESP_LOGE(TAG, "No radio was found when the device started. Fix its pins or supply and restart");
+  return false;
 }
 
 void TuyaRfComponent::turn_on_receiver() {
+  if (!this->usable_())
+    return;
+  this->end_scan_(false);
   if (this->receiver_disabled_) {
     this->receiver_disabled_ = false;
     this->set_receiver(true);
   } else {
     ESP_LOGD(TAG, "receiver already active");
+    this->ensure_receiving_();
   }
 }
 
 void TuyaRfComponent::turn_off_receiver() {
+  if (!this->usable_())
+    return;
+  this->end_scan_(false);
   if (!this->receiver_disabled_) {
     this->receiver_disabled_ = true;
     this->set_receiver(false);
@@ -52,12 +75,21 @@ void TuyaRfComponent::turn_off_receiver() {
 }
 
 bool TuyaRfComponent::set_frequency(uint32_t frequency) {
-  if (RF_SetFrequency(frequency) != 0) {
-    ESP_LOGE(TAG, "Unsupported frequency %" PRIu32 " Hz", frequency);
+  if (!this->usable_())
     return false;
+  this->end_scan_(false);
+  if (RF_SetFrequency(frequency) != 0) {
+    ESP_LOGE(TAG, UNSUPPORTED_FREQUENCY, frequency / 1e6f);
+    return false;
+  }
+  if (frequency == this->frequency_) {
+    if (!this->receiver_disabled_)
+      this->ensure_receiving_();
+    return true;
   }
   this->frequency_ = frequency;
   ESP_LOGD(TAG, "frequency set to %.3f MHz", frequency / 1e6f);
+  this->level_.reset();
   // the new registers are loaded by StartTx/StartRx, restart the receiver if it is running
   if (!this->receiver_disabled_ && !this->transmitting_) {
     this->start_rx_();
@@ -68,24 +100,16 @@ bool TuyaRfComponent::set_frequency(uint32_t frequency) {
 void TuyaRfComponent::set_receiver(bool on) {
   if (on) {
     ESP_LOGD(TAG, "starting receiver");
-    auto &s = this->store_;
-    if (s.buffer == NULL) {
+    if (this->buffer_ == nullptr) {
       ESP_LOGD(TAG, "first time starting the receiver, allocating buffer");
-      s.buffer = new (std::nothrow) uint32_t[s.buffer_size];
-      if (s.buffer == nullptr) {
+      this->buffer_.reset(new (std::nothrow) int32_t[this->buffer_size_]);
+      if (this->buffer_ == nullptr) {
         ESP_LOGE(TAG, "Cannot allocate the receive buffer (%" PRIu32 " entries); the receiver stays off",
-                 s.buffer_size);
+                 this->buffer_size_);
         this->receiver_disabled_ = true;
         return;
       }
-      void *buf = (void *) s.buffer;
-      memset(buf, 0, s.buffer_size * sizeof(uint32_t));
-    }
-    // First index is a space (signal is inverted)
-    if (!this->RemoteReceiverBase::pin_->digital_read()) {
-      s.buffer_write_at = s.buffer_read_at = 1;
-    } else {
-      s.buffer_write_at = s.buffer_read_at = 0;
+      this->store_.recorder.set_buffer(this->buffer_.get(), this->buffer_size_);
     }
     this->RemoteReceiverBase::pin_->attach_interrupt(RemoteReceiverComponentStore::gpio_intr, &this->store_,
                                                      gpio::INTERRUPT_ANY_EDGE);
@@ -96,7 +120,7 @@ void TuyaRfComponent::set_receiver(bool on) {
   } else {
     ESP_LOGD(TAG, "stopping receiver");
     if (!this->transmitting_) {
-      this->radio_result_(CMT2300A_GoStby(), "standby");
+      this->go_standby_();
     }
     this->RemoteReceiverBase::pin_->detach_interrupt();
     this->high_freq_.stop();
@@ -108,7 +132,7 @@ void TuyaRfComponent::setup() {
   this->tx_pin_drive_(false);
   this->RemoteReceiverBase::pin_->setup();
   if (RF_SetFrequency(this->frequency_) != 0) {
-    ESP_LOGE(TAG, "Unsupported frequency %" PRIu32 " Hz", this->frequency_);
+    ESP_LOGE(TAG, UNSUPPORTED_FREQUENCY, this->frequency_ / 1e6f);
     this->mark_failed();
     return;
   }
@@ -120,15 +144,13 @@ void TuyaRfComponent::setup() {
     return;
   }
 
-  auto &s = this->store_;
-  s.filter_us = this->filter_us_;
-  s.pin = this->RemoteReceiverBase::pin_->to_isr();
-  s.buffer_size = this->buffer_size_;
-
-  if (s.buffer_size % 2 != 0) {
-    // Make sure divisible by two. This way, we know that every 0bxxx0 index is a space and every 0bxxx1 index is a mark
-    s.buffer_size++;
-  }
+  this->store_.recorder.set_filter_us(this->filter_us_);
+  this->store_.pin = this->RemoteReceiverBase::pin_->to_isr();
+  auto &settings = this->decoder_.settings;
+  settings.start_min_us = this->start_pulse_min_us_;
+  settings.start_max_us = this->start_pulse_max_us_;
+  settings.end_us = this->end_pulse_us_;
+  settings.min_repeats = this->min_repeats_;
   // the buffer will be allocated the first time the receiver is enabled
 
   this->set_receiver(!this->receiver_disabled_);
@@ -152,9 +174,14 @@ void TuyaRfComponent::dump_config() {
   ESP_LOGCONFIG(TAG, "  Tolerance: %" PRIu32 "%s", this->tolerance_,
                 (this->tolerance_mode_ == remote_base::TOLERANCE_MODE_TIME) ? " us" : "%");
   ESP_LOGCONFIG(TAG, "  Filter out pulses shorter than: %" PRIu32 " us", this->filter_us_);
-  ESP_LOGCONFIG(TAG, "  Signal start with a pulse between %" PRIu32 " and %" PRIu32 " us", this->start_pulse_min_us_,
+  ESP_LOGCONFIG(TAG, "  Gap between two frames (start pulse): %" PRIu32 " to %" PRIu32 " us", this->start_pulse_min_us_,
                 this->start_pulse_max_us_);
-  ESP_LOGCONFIG(TAG, "  Signal is done after a pulse of %" PRIu32 " us", this->end_pulse_us_);
+  ESP_LOGCONFIG(TAG, "  Gap that ends a press (end pulse): %" PRIu32 " us", this->end_pulse_us_);
+  ESP_LOGCONFIG(TAG, "  Equal frames needed for a code: %" PRIu32 "%s", std::max<uint32_t>(2, this->min_repeats_),
+                this->min_repeats_ == 1 ? ", or a single whole one" : "");
+  if (this->min_snr_ > 0) {
+    ESP_LOGCONFIG(TAG, "  Ignore codes less than %d dB above the noise", this->min_snr_);
+  }
   if (this->receiver_disabled_) {
     ESP_LOGCONFIG(TAG, "  Receiver disabled");
   } else {
@@ -200,26 +227,49 @@ void TuyaRfComponent::tx_pin_drive_(bool drive) {
   }
 }
 
-// A radio step's result goes to the log and the component's warning status, so a
-// radio that stops answering shows in Home Assistant instead of failing silently.
-bool TuyaRfComponent::radio_result_(bool ok, const char *what) {
-  if (ok) {
+// A radio that stops answering shows in the log and as the component's warning
+// status in Home Assistant, and so does its return.
+bool TuyaRfComponent::radio_result_(int res, const char *next) {
+  if (res == 0) {
+    if (this->status_has_warning())
+      ESP_LOGI(TAG, "Radio: working again");
     this->status_clear_warning();
-  } else {
-    ESP_LOGE(TAG, "Radio: %s failed", what);
-    this->status_set_warning();
+    return true;
   }
-  return ok;
+  ESP_LOGE(TAG, "Radio: the CMT2300A %s. %s",
+           res == 1 ? "does not answer, check its pins and supply" : "does not change its mode, a power cycle may help",
+           next);
+  this->status_set_warning();
+  return false;
 }
 
-void TuyaRfComponent::start_rx_() {
+bool TuyaRfComponent::start_rx_(bool same_press) {
   const int res = StartRx();
-  if (res == 1) {
-    ESP_LOGE(TAG, "Error Rf_Init");
-  } else if (res == 2) {
-    ESP_LOGE(TAG, "Error go rx");
+  // Last: the pin moved while the radio was being reset.
+  this->restart_reception_(same_press);
+  this->last_check_ = millis();
+  this->check_interval_ = res == 0 ? CHECK_INTERVAL_MS : CHECK_INTERVAL_FAILED_MS;
+  return this->radio_result_(res, this->receiver_disabled_ ? "Turn the receiver on to try again" : "Next try in 60 s");
+}
+
+void TuyaRfComponent::go_standby_() {
+  this->radio_result_(CMT2300A_GoStby() ? 0 : 2, "It is set up again when it is used next");
+}
+
+// Drops everything recorded and decoded so far. Whatever the pin did while the
+// radio was not receiving is not part of a code. With `same_press` a button that was
+// held before is taken to be held still: its code does not come again.
+void TuyaRfComponent::restart_reception_(bool same_press) {
+  {
+    InterruptLock lock;
+    this->store_.recorder.reset(micros(), polarity::rx_carrier_on(this->RemoteReceiverBase::pin_->digital_read()));
   }
-  this->radio_result_(res == 0, "rx start");
+  if (same_press) {
+    this->decoder_.pause();
+  } else {
+    this->decoder_.reset();
+  }
+  this->level_.restart_peak();
 }
 
 void TuyaRfComponent::wait_us_(uint32_t usec) {
@@ -231,25 +281,24 @@ void TuyaRfComponent::wait_us_(uint32_t usec) {
 }
 
 void IRAM_ATTR TuyaRfComponent::send_internal(uint32_t send_times, uint32_t send_wait) {
+  if (!this->usable_())
+    return;
   ESP_LOGD(TAG, "Sending remote code...");
+  this->end_scan_(false);  // it left its own frequency in the radio
 
   // Radio setup runs with interrupts enabled: RF_Init() waits with delay() and
   // millis() based timeouts, which need the RTOS tick.
   this->transmitting_ = true;
-  const int res = StartTx();
-  if (res != 0) {
-    if (res == 1) {
-      ESP_LOGE(TAG, "Error Rf_Init");
-    } else if (res == 2) {
-      ESP_LOGE(TAG, "Error go tx");
-    } else {
-      ESP_LOGE(TAG, "Unknown error %d", res);
-    }
+  int res = StartTx();
+  if (res != 0)
+    res = StartTx();
+  if (!this->radio_result_(res, "The code was not sent")) {
     this->transmitting_ = false;
-    this->radio_result_(false, "tx start");
+    // Back to receiving, or one failed send would leave the receiver deaf.
+    if (!this->receiver_disabled_ && this->start_rx_(true))
+      this->status_set_warning();
     return;
   }
-  this->radio_result_(true, "tx start");
   // GPIO1 is the radio's DIN now; the pull-down held it low (carrier off) so far.
   this->tx_pin_drive_(true);
 
@@ -280,142 +329,236 @@ void IRAM_ATTR TuyaRfComponent::send_internal(uint32_t send_times, uint32_t send
   this->transmitting_ = false;
   this->tx_pin_drive_(false);  // before the radio may drive GPIO1 again (rx mode)
   if (this->receiver_disabled_) {
-    this->radio_result_(CMT2300A_GoStby(), "standby");
+    this->go_standby_();
   } else {
-    // The receive interrupt ran between frames: drop whatever it recorded
-    // while the radio was transmitting, then go back to rx mode.
-    auto &s = this->store_;
-    s.buffer_read_at = s.buffer_write_at;
-    this->old_write_at_ = s.buffer_read_at;
-    this->receive_started_ = false;
-    this->start_rx_();
+    // An automation may have sent this because a code came in, its button still held.
+    this->start_rx_(true);
   }
 }
 
 /*
-The rf input is quite noisy, so some heavy filtering must be done:
+Without a remote sending, the rf input is noise: random edges all the time. The
+recorder (interrupt) drops spikes, the decoder splits the rest into frames and
+keeps what looks like a code and comes more than once (tuya_rf_receive.h):
 
-  - the signal is inverted (the pin gives 0 for mark, 1 for
-    space, with the inversion the space is 0 and pulse is 1).
+  - a frame starts with a gap (carrier off) between start_pulse_min_us_ and
+    start_pulse_max_us_, and the next such gap ends it.
 
-  - the starting pulse must be more than a specified duration
-    (start_pulse_min_us_) but less than start_pulse_max_us_
-    The default values work with my remote, I don't know if
-    they are valid for other remotes.
-
-  - the cmt2300a gives a very long pulse (90ms) at the end of a
-    reception, the parameter to detect it is end_pulse_us_.
+  - after a transmission the cmt2300a stays quiet for about 90 ms, a gap of
+    end_pulse_us_ ends the press.
 */
 void TuyaRfComponent::loop() {
-  if (this->receiver_disabled_) {
-    return;
+  if (this->scan_state_.active()) {
+    this->scan_();
+  } else if (!this->receiver_disabled_) {
+    this->receive_();
+    this->check_radio_();
   }
-  auto &s = this->store_;
+}
 
-  // copy write at to local variables, as it's volatile
-  const uint32_t write_at = s.buffer_write_at;
-  const uint32_t dist = (s.buffer_size + write_at - s.buffer_read_at) % s.buffer_size;
+void TuyaRfComponent::receive_() {
+  auto &recorder = this->store_.recorder;
+  int32_t running;
+  {
+    // micros() included: on LibreTiny's Beken targets it keeps state that a call
+    // from the interrupt in between would upset.
+    InterruptLock lock;
+    running = recorder.settle(micros(), polarity::rx_carrier_on(this->RemoteReceiverBase::pin_->digital_read()));
+  }
 
-  // signals must at least one rising and one leading edge
-  if (dist <= 1)
-    return;
-
-  bool receive_end = false;
-
-  // stop the reception if the end pulse never arrives
-  if (receive_started_ && dist >= s.buffer_size - 5) {
-    ESP_LOGVV(TAG, "Buffer overflow, restarting reception");
-    receive_started_ = false;
-#if 0
-    uint32_t prev = s.buffer_read_at;
-    s.buffer_read_at = (s.buffer_read_at + 1) % s.buffer_size;
-    int32_t multiplier = s.buffer_read_at % 2 == 0 ? 1 : -1;
-    for (uint32_t i = 0; prev != write_at; i++) {
-      int32_t delta = s.buffer[s.buffer_read_at] - s.buffer[prev];
-
-      ESP_LOGVV(TAG, "  i=%u buffer[%u]=%u - buffer[%u]=%u -> %d", i, s.buffer_read_at, s.buffer[s.buffer_read_at], prev,
-                s.buffer[prev], delta * multiplier);
-      prev = s.buffer_read_at;
-      s.buffer_read_at = (s.buffer_read_at + 1) % s.buffer_size;
-      multiplier *= -1;
-    }
+  const uint32_t now = millis();
+  if (now - this->last_level_ >= LEVEL_INTERVAL_MS) {
+    this->last_level_ = now;
+    const int dbm = RF_GetRssi();
+    this->level_.sample(dbm);
+    if (this->level_.known())
+      this->strongest_ = std::max(this->strongest_, dbm - this->level_.noise_floor());
+  }
+  this->report_unheard_();
+#ifdef USE_SENSOR
+  if (this->noise_floor_sensor_ != nullptr && now - this->last_publish_ >= NOISE_FLOOR_INTERVAL_MS &&
+      this->level_.known()) {
+    this->last_publish_ = now;
+    this->noise_floor_sensor_->publish_state(this->level_.noise_floor());
+  }
 #endif
-    s.buffer_read_at = s.buffer_write_at;
-    old_write_at_ = s.buffer_read_at;
+
+  int32_t timing;
+  bool any = false;
+  while (recorder.pop(timing)) {
+    any = true;
+    if (this->decoder_.feed(timing))
+      this->code_received_();
+    // The strength of a code is that of its press, not of the noise before it.
+    if (this->decoder_.frames() != this->last_frame_) {
+      this->last_frame_ = this->decoder_.frames();
+      if (!this->decoder_.in_press())
+        this->level_.restart_peak();
+    }
+  }
+  // `running` is from before those timings.
+  if (!any && this->decoder_.idle(running))
+    this->code_received_();
+}
+
+// Keeps what other people's remotes cause from filling the log.
+bool TuyaRfComponent::may_say_() {
+  const uint32_t now = millis();
+  if (this->last_said_ != 0 && now - this->last_said_ < REPORT_PAUSE_MS)
+    return false;
+  this->last_said_ = now;
+  return true;
+}
+
+// Tells a remote that is heard but not understood from one that is not heard at all.
+void TuyaRfComponent::report_unheard_() {
+  const uint32_t now = millis();
+  if (now - this->last_report_ < REPORT_INTERVAL_MS)
+    return;
+  this->last_report_ = now;
+  if (!this->heard_code_ && this->strongest_ >= REPORT_ABOVE_NOISE && this->may_say_()) {
+    ESP_LOGI(TAG,
+             "Something %d dB above the noise was heard, but no code in it. If that was your remote, see "
+             "\"if a remote isn't received\" in the README",
+             this->strongest_);
+  }
+  this->strongest_ = 0;
+  this->heard_code_ = this->decoder_.in_press();  // one that goes on belongs to the next report too
+}
+
+void TuyaRfComponent::code_received_() {
+  this->heard_code_ = true;
+  const int above = this->level_.above_noise();
+  if (this->min_snr_ > 0 && this->level_.known() && this->level_.has_peak() && above < this->min_snr_) {
+    if (this->may_say_())
+      ESP_LOGI(TAG, "Code ignored: %d dB above the noise, min_snr asks for %d", above, this->min_snr_);
     return;
   }
-
-  // now we check all the available data in the buffer from the old position read
-  uint32_t new_write_at = old_write_at_;
-  while (new_write_at != write_at) {
-    uint32_t prev;
-    if (new_write_at == 0) {
-      prev = s.buffer_size - 1;
-    } else {
-      prev = new_write_at - 1;
-    }
-    uint32_t diff = s.buffer[new_write_at] - s.buffer[prev];
-    // reception starts and ends with a pulse (transition to low, new value is 0)
-    if (new_write_at % 2 == 0) {
-      // check if it's a start or end pulse
-      if (diff >= this->start_pulse_min_us_) {
-        if (diff >= this->end_pulse_us_) {
-          // it's a probable end pulse
-          if (receive_started_) {
-            receive_end = true;
-            new_write_at = prev;
-            break;
-          } else {
-            ESP_LOGVV(TAG, "Not receiving, ignoring ending pulse (%" PRIu32 ")", diff);
-          }
-        } else if (diff < this->start_pulse_max_us_) {
-          // it's a new start pulse, discard old data and start again
-          ESP_LOGVV(TAG, "Long pulse (%" PRIu32 "), start reception", diff);
-          s.buffer_read_at = prev;
-          receive_started_ = true;
-        } else {
-          ESP_LOGVV(TAG, "Starting pulse (%" PRIu32 ") too long, ignored", diff);
-        }
-      }
-    } else if (receive_started_ && diff >= this->start_pulse_min_us_) {
-      // pauses can never be longer than the start pulse
-      ESP_LOGVV(TAG, "Long pause (%" PRIu32 ") during reception, restarting", diff);
-      receive_started_ = false;
-    }
-    if (!receive_started_) {
-      s.buffer_read_at = prev;
-    }
-    new_write_at = (new_write_at + 1) % s.buffer_size;
+  const auto &code = this->decoder_.code();
+  char level[48] = "";
+  if (this->level_.has_peak() && this->level_.known()) {
+    snprintf(level, sizeof(level), ", %d dBm, %d dB above the noise", this->level_.peak(), above);
+  } else if (this->level_.has_peak()) {
+    snprintf(level, sizeof(level), ", %d dBm", this->level_.peak());
   }
-  old_write_at_ = new_write_at;
-
-  if (!receive_end) {
-    return;
+  const auto timings = static_cast<unsigned>(code.size() - 1);
+  if (this->decoder_.repeats() > 1) {
+    ESP_LOGI(TAG, "Code received: %u timings, confirmed by %" PRIu32 " equal frames, %.2f MHz%s", timings,
+             this->decoder_.repeats(), this->frequency_ / 1e6f, level);
+  } else {
+    ESP_LOGI(TAG, "Code received: %u timings, from a single frame, %.2f MHz%s", timings, this->frequency_ / 1e6f,
+             level);
   }
-
-  // here we have a supposedly valid sequence
-  const uint32_t now = micros();
-
-  receive_started_ = false;
-
-  ESP_LOGVV(TAG, "read_at=%" PRIu32 " write_at=%" PRIu32 " dist=%" PRIu32 " now=%" PRIu32 " end=%" PRIu32 "",
-            s.buffer_read_at, new_write_at, dist, now, static_cast<uint32_t>(s.buffer[new_write_at]));
-
-  const uint32_t reserve_size = 1 + (s.buffer_size + new_write_at - s.buffer_read_at) % s.buffer_size;
-  this->RemoteReceiverBase::temp_.clear();
-  this->RemoteReceiverBase::temp_.reserve(reserve_size);
-  // Signs per remote_base (tuya_rf_polarity.h): the gaps are negative, the marks positive.
-  uint32_t read_at = s.buffer_read_at;
-  const int32_t end_sign = polarity::ring_to_timings(
-      s.buffer, s.buffer_size, read_at, new_write_at, [&](int32_t timing, uint32_t from, uint32_t to) {
-        ESP_LOGVV(TAG, "  buffer[%" PRIu32 "]=%" PRIu32 " - buffer[%" PRIu32 "]=%" PRIu32 " -> %" PRId32, to,
-                  static_cast<uint32_t>(s.buffer[to]), from, static_cast<uint32_t>(s.buffer[from]), timing);
-        this->RemoteReceiverBase::temp_.push_back(timing);
-      });
-  s.buffer_read_at = read_at;
-  this->RemoteReceiverBase::temp_.push_back(this->end_pulse_us_ * end_sign);
-
+#ifdef USE_SENSOR
+  if (this->signal_strength_sensor_ != nullptr && this->level_.has_peak())
+    this->signal_strength_sensor_->publish_state(this->level_.peak());
+  if (this->snr_sensor_ != nullptr && this->level_.known() && this->level_.has_peak())
+    this->snr_sensor_->publish_state(above);
+#endif
+  this->RemoteReceiverBase::temp_.assign(code.begin(), code.end());
   this->call_listeners_dumpers_();
+}
+
+void TuyaRfComponent::check_radio_() {
+  if (millis() - this->last_check_ >= this->check_interval_ && !this->decoder_.in_press())
+    this->ensure_receiving_();
+}
+
+// A radio that lost its supply for a moment or missed a command looks like a quiet
+// room. Restart one that is not in receive mode.
+void TuyaRfComponent::ensure_receiving_() {
+  this->last_check_ = millis();
+  if (RF_IsReceiving())
+    return;
+  ESP_LOGW(TAG, "Radio: not receiving any more, restarting it");
+  this->status_set_warning();  // until start_rx_() reports it working again
+  this->start_rx_();
+}
+
+void TuyaRfComponent::find_frequency(uint32_t from, uint32_t to, uint32_t step, uint32_t duration_ms, bool tune) {
+  if (!this->usable_())
+    return;
+  this->end_scan_(false);
+  // From a clean start; after that only the frequency changes from step to step.
+  if (RF_SetFrequency(from) != 0 || !this->start_rx_()) {
+    RF_SetFrequency(this->frequency_);
+    if (!this->receiver_disabled_)
+      this->start_rx_();
+    return;
+  }
+  this->scan_state_.start(from, to, step);
+  this->scan_duration_ = duration_ms;
+  this->scan_tune_ = tune;
+  ESP_LOGI(TAG, "Looking for a remote from %.2f to %.2f MHz: hold its button for %" PRIu32 " s", from / 1e6f, to / 1e6f,
+           duration_ms / 1000);
+  this->scan_high_freq_.start();
+  this->scan_started_ = this->scan_tuned_ = millis();
+}
+
+void TuyaRfComponent::scan_() {
+  const uint32_t now = millis();
+  // The first milliseconds after a change belong to the PLL and the filters.
+  if (now - this->scan_tuned_ >= 2 && now != this->last_level_) {
+    this->last_level_ = now;
+    this->scan_state_.sample(RF_GetRssi());
+  }
+  if (now - this->scan_tuned_ < SCAN_STEP_MS)
+    return;
+  this->scan_state_.next();
+  if (now - this->scan_started_ >= this->scan_duration_ && this->scan_state_.sweeps() > 0) {
+    this->end_scan_(true);
+    return;
+  }
+  RF_SetFrequency(this->scan_state_.frequency());
+  if (RF_Retune() != 0 && !this->start_rx_()) {
+    this->end_scan_(false);
+    return;
+  }
+  this->scan_tuned_ = millis();
+}
+
+// Ends a search on every way out of it: the radio goes back to the configured
+// frequency, or to the one found, and to what it did before.
+void TuyaRfComponent::end_scan_(bool finished) {
+  if (!this->scan_state_.active())
+    return;
+  if (finished) {
+    const auto result = this->scan_state_.result();
+    for (size_t i = 0; i < this->scan_state_.steps(); i++) {
+      // One bar character for every 3 dB over the noise, and only the steps that
+      // stand out: a hundred lines at once would hold up everything else.
+      const int bar = std::min(20, (this->scan_state_.peak(i) - result.noise) / 3);
+      if (bar >= 2) {
+        ESP_LOGD(TAG, "  %7.2f MHz %4d dBm %.*s", this->scan_state_.frequency(i) / 1e6f, this->scan_state_.peak(i), bar,
+                 "####################");
+      }
+    }
+    if (!result.found) {
+      ESP_LOGW(TAG,
+               "No remote heard (strongest: %d dBm, noise: %d dBm). Hold the button from start to end, close by. "
+               "Or try another range: some remotes send around 315 or 868 MHz",
+               result.peak, result.noise);
+    } else {
+      ESP_LOGI(TAG, "Remote heard at about %.2f MHz: %d dBm, %d dB above the noise", result.frequency / 1e6f,
+               result.peak, result.peak - result.noise);
+      if (this->scan_tune_) {
+        this->frequency_ = result.frequency;
+        ESP_LOGI(TAG, "Using %.2f MHz until the next restart; set `frequency:` to keep it%s", result.frequency / 1e6f,
+                 this->receiver_disabled_ ? ". The receiver is off, turn it on to listen" : "");
+      }
+    }
+  } else {
+    ESP_LOGW(TAG, "The search for a remote was ended before it was done");
+  }
+  this->scan_state_.stop();
+  this->scan_high_freq_.stop();
+  RF_SetFrequency(this->frequency_);
+  this->level_.reset();
+  if (this->receiver_disabled_) {
+    this->go_standby_();
+  } else {
+    this->start_rx_();
+  }
 }
 
 }  // namespace tuya_rf

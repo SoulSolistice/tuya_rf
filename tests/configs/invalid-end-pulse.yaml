@@ -3,4 +3,5 @@ packages:
   base: !include _base.yaml
 
 tuya_rf:
+  start_pulse_max: 10ms
   end_pulse: 5ms

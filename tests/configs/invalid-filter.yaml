@@ -1,0 +1,6 @@
+# expect: value must be at most 1000us
+packages:
+  base: !include _base.yaml
+
+tuya_rf:
+  filter: 5ms

@@ -1,0 +1,6 @@
+# start_pulse_min on its own, past the old maximum.
+packages:
+  base: !include _base.yaml
+
+tuya_rf:
+  start_pulse_min: 25ms

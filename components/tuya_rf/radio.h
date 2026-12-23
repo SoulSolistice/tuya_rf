@@ -31,6 +31,9 @@ int RF_SetFrequency(uint32_t freq_hz);
 int StartTx(void);
 int StartRx(void);
 int RF_Detect(void);
+int RF_Retune(void);
+int RF_IsReceiving(void);
+int RF_GetRssi(void);
 
 #ifdef __cplusplus 
 } 

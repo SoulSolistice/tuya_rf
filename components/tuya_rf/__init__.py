@@ -5,14 +5,18 @@ import esphome.config_validation as cv
 from esphome.const import (
     CONF_BUFFER_SIZE,
     CONF_DUMP,
+    CONF_DURATION,
     CONF_FILTER,
     CONF_FREQUENCY,
+    CONF_FROM,
     CONF_ID,
     CONF_INVERTED,
     CONF_MODE,
     CONF_OPEN_DRAIN,
     CONF_PULLDOWN,
     CONF_PULLUP,
+    CONF_STEP,
+    CONF_TO,
     CONF_TOLERANCE,
     CONF_TYPE,
     CONF_VALUE,
@@ -30,6 +34,9 @@ CONF_MOSI_PIN = "mosi_pin"
 CONF_CSB_PIN = "csb_pin"
 CONF_FCSB_PIN = "fcsb_pin"
 CONF_RECEIVER_ID = "receiver_id"
+CONF_MIN_REPEATS = "min_repeats"
+CONF_MIN_SNR = "min_snr"
+CONF_TUNE = "tune"
 
 
 AUTO_LOAD = ["remote_base"]
@@ -71,6 +78,7 @@ TuyaRfComponent = tuya_rf_ns.class_(
 TurnOffReceiverAction = tuya_rf_ns.class_("TurnOffReceiverAction", automation.Action)
 TurnOnReceiverAction = tuya_rf_ns.class_("TurnOnReceiverAction", automation.Action)
 SetFrequencyAction = tuya_rf_ns.class_("SetFrequencyAction", automation.Action)
+FindFrequencyAction = tuya_rf_ns.class_("FindFrequencyAction", automation.Action)
 
 TUYA_RF_ACTION_SCHEMA = cv.Schema(
     {
@@ -125,6 +133,68 @@ async def tuya_rf_set_frequency_to_code(config, action_id, template_arg, args):
     return var
 
 
+# One look at a frequency takes SCAN_STEP_MS (tuya_rf_libretiny.cpp); the steps are
+# limited by FrequencyScan::MAX_STEPS (tuya_rf_signal.h).
+FIND_STEP_MS = 27
+FIND_MAX_STEPS = 100
+
+
+def validate_find_range(config):
+    """The range must be one the radio can sweep, and be swept at least twice."""
+    start, end, step = config[CONF_FROM], config[CONF_TO], config[CONF_STEP]
+    if end <= start:
+        raise cv.Invalid("'to' must be above 'from'", [CONF_TO])
+    if step < 1:
+        raise cv.Invalid("'step' must be above 0", [CONF_STEP])
+    if not any(low <= start and end <= high for low, high in FREQUENCY_BANDS):
+        raise cv.Invalid("'from' and 'to' must be in the same band", [CONF_TO])
+    # Whole Hz, as the component counts them.
+    steps = (int(round(end)) - int(round(start))) // int(round(step)) + 1
+    if steps < 8:
+        raise cv.Invalid(
+            f"{steps} steps are too few, it takes at least 8 to tell a remote from the noise: widen the range"
+            " or make 'step' smaller",
+            [CONF_STEP],
+        )
+    if steps > FIND_MAX_STEPS:
+        raise cv.Invalid(
+            f"{steps} steps are too many, at most {FIND_MAX_STEPS} are possible: make 'step' larger", [CONF_STEP]
+        )
+    shortest = 2 * steps * FIND_STEP_MS
+    if config[CONF_DURATION].total_milliseconds < shortest:
+        raise cv.Invalid(f"{steps} steps need a duration of at least {shortest}ms", [CONF_DURATION])
+    return config
+
+
+@automation.register_action(
+    "tuya_rf.find_frequency",
+    FindFrequencyAction,
+    cv.All(
+        TUYA_RF_ACTION_SCHEMA.extend(
+            {
+                cv.Optional(CONF_FROM, default="433.0MHz"): validate_frequency,
+                cv.Optional(CONF_TO, default="434.8MHz"): validate_frequency,
+                cv.Optional(CONF_STEP, default="100kHz"): cv.frequency,
+                cv.Optional(CONF_DURATION, default="8s"): cv.All(
+                    cv.positive_time_period_milliseconds,
+                    cv.Range(max=TimePeriod(seconds=60)),
+                ),
+                cv.Optional(CONF_TUNE, default=True): cv.boolean,
+            }
+        ),
+        validate_find_range,
+    ),
+    synchronous=True,
+)
+async def tuya_rf_find_frequency_to_code(config, action_id, template_arg, args):
+    paren = await cg.get_variable(config[CONF_RECEIVER_ID])
+    var = cg.new_Pvariable(action_id, template_arg, paren)
+    cg.add(var.set_range(*(int(round(config[key])) for key in (CONF_FROM, CONF_TO, CONF_STEP))))
+    cg.add(var.set_duration(config[CONF_DURATION]))
+    cg.add(var.set_tune(config[CONF_TUNE]))
+    return var
+
+
 def validate_tolerance(value):
     if isinstance(value, dict):
         return TOLERANCE_SCHEMA(value)
@@ -163,10 +233,23 @@ def spi_pin_schema(value):
 
 def validate_pulses(config):
     """The receive filter needs start_pulse_min < start_pulse_max < end_pulse."""
-    if config[CONF_START_PULSE_MAX] <= config[CONF_START_PULSE_MIN]:
-        raise cv.Invalid("start_pulse_max must be greater than start_pulse_min", [CONF_START_PULSE_MAX])
-    if config[CONF_END_PULSE] <= config[CONF_START_PULSE_MAX]:
-        raise cv.Invalid("end_pulse must be greater than start_pulse_max", [CONF_END_PULSE])
+    shortest, end = config[CONF_START_PULSE_MIN], config[CONF_END_PULSE]
+    if CONF_START_PULSE_MAX not in config:
+        if end.total_microseconds <= shortest.total_microseconds + 1:
+            raise cv.Invalid(f"end_pulse ({end}) must be greater than start_pulse_min ({shortest})", [CONF_END_PULSE])
+        # Any gap that does not end the press separates two frames.
+        longest = cv.positive_time_period_microseconds(f"{end.total_microseconds - 1}us")
+        config = {**config, CONF_START_PULSE_MAX: longest}
+    longest = config[CONF_START_PULSE_MAX]
+    if longest <= shortest:
+        raise cv.Invalid(
+            f"start_pulse_max must be greater than start_pulse_min: {longest} is not more than {shortest}",
+            [CONF_START_PULSE_MAX],
+        )
+    if end <= longest:
+        raise cv.Invalid(
+            f"end_pulse must be greater than start_pulse_max: {end} is not more than {longest}", [CONF_END_PULSE]
+        )
     return config
 
 
@@ -193,13 +276,14 @@ CONFIG_SCHEMA = cv.All(
                 cv.Optional(CONF_BUFFER_SIZE, default="1000b"): cv.All(cv.validate_bytes, cv.int_range(min=64)),
                 cv.Optional(CONF_FILTER, default="50us"): cv.All(
                     cv.positive_time_period_microseconds,
-                    cv.Range(max=TimePeriod(microseconds=4294967295)),
+                    # Longer ones would drop the pulses of every remote.
+                    cv.Range(max=TimePeriod(microseconds=1000)),
                 ),
                 cv.Optional(CONF_START_PULSE_MIN, default="6000us"): cv.All(
                     cv.positive_time_period_microseconds,
                     cv.Range(max=TimePeriod(microseconds=4294967295)),
                 ),
-                cv.Optional(CONF_START_PULSE_MAX, default="10000us"): cv.All(
+                cv.Optional(CONF_START_PULSE_MAX): cv.All(
                     cv.positive_time_period_microseconds,
                     cv.Range(max=TimePeriod(microseconds=4294967295)),
                 ),
@@ -207,6 +291,8 @@ CONFIG_SCHEMA = cv.All(
                     cv.positive_time_period_microseconds,
                     cv.Range(max=TimePeriod(microseconds=4294967295)),
                 ),
+                cv.Optional(CONF_MIN_REPEATS, default=1): cv.int_range(min=1, max=10),
+                cv.Optional(CONF_MIN_SNR, default="0dB"): cv.All(cv.decibel, cv.float_range(min=0, max=60)),
             }
         ).extend(cv.COMPONENT_SCHEMA)
     ),
@@ -256,4 +342,6 @@ async def to_code(config):
     cg.add(var.set_start_pulse_min_us(config[CONF_START_PULSE_MIN]))
     cg.add(var.set_start_pulse_max_us(config[CONF_START_PULSE_MAX]))
     cg.add(var.set_end_pulse_us(config[CONF_END_PULSE]))
+    cg.add(var.set_min_repeats(config[CONF_MIN_REPEATS]))
+    cg.add(var.set_min_snr(int(round(config[CONF_MIN_SNR]))))
     cg.add(var.set_initial_frequency(int(round(config[CONF_FREQUENCY]))))

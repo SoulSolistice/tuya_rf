@@ -2,7 +2,16 @@
 
 #include "esphome/components/remote_base/remote_base.h"
 #include "esphome/core/component.h"
+#include "esphome/core/defines.h"
+#include "esphome/core/hal.h"
+#include "esphome/core/helpers.h"
+#ifdef USE_SENSOR
+#include "esphome/components/sensor/sensor.h"
+#endif
 #include "globals.h"
+#include "tuya_rf_receive.h"
+#include "tuya_rf_signal.h"
+#include <memory>
 #include <vector>
 
 namespace esphome {
@@ -12,17 +21,7 @@ namespace tuya_rf {
 struct RemoteReceiverComponentStore {
   static void gpio_intr(RemoteReceiverComponentStore *arg);
 
-  /// Stores the time (in micros) that the leading/falling edge happened at
-  ///  * An even index means a falling edge appeared at the time stored at the index
-  ///  * An uneven index means a rising edge appeared at the time stored at the index
-  volatile uint32_t *buffer{nullptr};
-  /// The position last written to
-  volatile uint32_t buffer_write_at;
-  /// The position last read from
-  uint32_t buffer_read_at{0};
-  bool overflow{false};
-  uint32_t buffer_size{1000};
-  uint32_t filter_us{10};
+  receive::EdgeRecorder recorder;
   ISRInternalGPIOPin pin;
 };
 #endif
@@ -55,10 +54,20 @@ class TuyaRfComponent : public remote_base::RemoteTransmitterBase,
   void set_start_pulse_min_us(uint32_t start_pulse_min_us) { this->start_pulse_min_us_ = start_pulse_min_us; }
   void set_start_pulse_max_us(uint32_t start_pulse_max_us) { this->start_pulse_max_us_ = start_pulse_max_us; }
   void set_end_pulse_us(uint32_t end_pulse_us) { this->end_pulse_us_ = end_pulse_us; }
+  void set_min_repeats(uint32_t min_repeats) { this->min_repeats_ = min_repeats; }
+  void set_min_snr(int min_snr) { this->min_snr_ = min_snr; }
+#ifdef USE_SENSOR
+  void set_signal_strength_sensor(sensor::Sensor *sensor) { this->signal_strength_sensor_ = sensor; }
+  void set_snr_sensor(sensor::Sensor *sensor) { this->snr_sensor_ = sensor; }
+  void set_noise_floor_sensor(sensor::Sensor *sensor) { this->noise_floor_sensor_ = sensor; }
+#endif
   void set_initial_frequency(uint32_t frequency) { this->frequency_ = frequency; }
   void turn_on_receiver();
   void turn_off_receiver();
   bool set_frequency(uint32_t frequency);
+  /// Listens on every `step` from `from` to `to` for `duration_ms` while a remote's
+  /// button is held, logs where it was heard, and goes there if `tune` is set.
+  void find_frequency(uint32_t from, uint32_t to, uint32_t step, uint32_t duration_ms, bool tune);
 
  protected:
   void send_internal(uint32_t send_times, uint32_t send_wait) override;
@@ -69,14 +78,26 @@ class TuyaRfComponent : public remote_base::RemoteTransmitterBase,
 
   void await_target_time_();
   void wait_us_(uint32_t usec);
-  bool radio_result_(bool ok, const char *what);
-  void start_rx_();
+  bool radio_result_(int res, const char *next);
+  void go_standby_();
+  bool start_rx_(bool same_press = false);
+  void restart_reception_(bool same_press);
+  void receive_();
+  void code_received_();
+  bool usable_();
+  void report_unheard_();
+  bool may_say_();
+  void check_radio_();
+  void ensure_receiving_();
+  void scan_();
+  void end_scan_(bool finished);
   void tx_pin_drive_(bool drive);
   void set_receiver(bool on);
   uint32_t target_time_;
 #if defined(USE_LIBRETINY)
   RemoteReceiverComponentStore store_;
   HighFrequencyLoopRequester high_freq_;
+  HighFrequencyLoopRequester scan_high_freq_;
 #endif
 
   InternalGPIOPin *sclk_pin_;
@@ -88,13 +109,38 @@ class TuyaRfComponent : public remote_base::RemoteTransmitterBase,
   uint32_t buffer_size_{};
   uint32_t filter_us_{50};
   uint32_t start_pulse_min_us_{6000};
-  uint32_t start_pulse_max_us_{10000};
+  uint32_t start_pulse_max_us_{49999};
   uint32_t end_pulse_us_{50000};
   uint32_t frequency_{433920000};
 
+  uint32_t min_repeats_{1};
+  int min_snr_{0};
+
   bool transmitting_{false};
-  bool receive_started_{false};
-  uint32_t old_write_at_{0};
+  std::unique_ptr<int32_t[]> buffer_;  // allocated the first time the receiver is on
+  receive::CodeDecoder decoder_;
+  signal::SignalLevel level_;
+  uint32_t last_frame_{0};   // decoder_.frames() when the peak level was restarted
+  uint32_t last_level_{0};   // millis() of the last level sample
+  uint32_t last_check_{0};   // millis() of the last look at the radio
+  uint32_t last_report_{0};  // millis() when report_unheard_() last looked
+  int strongest_{0};         // dB above the noise since then
+  bool heard_code_{false};   // since then
+  uint32_t last_said_{0};
+  uint32_t check_interval_{0};
+
+#ifdef USE_SENSOR
+  sensor::Sensor *signal_strength_sensor_{nullptr};
+  sensor::Sensor *snr_sensor_{nullptr};
+  sensor::Sensor *noise_floor_sensor_{nullptr};
+  uint32_t last_publish_{0};
+#endif
+
+  signal::FrequencyScan scan_state_;
+  uint32_t scan_started_{0};
+  uint32_t scan_duration_{0};
+  uint32_t scan_tuned_{0};  // millis() when the radio went to the present step
+  bool scan_tune_{false};
 };
 
 }  // namespace tuya_rf

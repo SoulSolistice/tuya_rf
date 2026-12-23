@@ -1,0 +1,6 @@
+# expect: value must be at least 1
+packages:
+  base: !include _base.yaml
+
+tuya_rf:
+  min_repeats: 0

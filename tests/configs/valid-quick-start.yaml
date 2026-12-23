@@ -1,0 +1,29 @@
+# The quick start of the README: learn a code, send it, react to it.
+packages:
+  base: !include _base.yaml
+
+logger:
+
+tuya_rf:
+  id: rf
+  dump: raw
+
+button:
+  - platform: template
+    name: "Fan"
+    on_press:
+      - remote_transmitter.transmit_raw:
+          transmitter_id: rf
+          code: [-6042, 1105, -380, 1105, -380, 380, -1105, 380, -1105, 380, -1105, 380]
+          repeat:
+            times: 7
+            wait_time: 0s
+
+binary_sensor:
+  - platform: tuya_rf
+    receiver_id: rf
+    name: "Fan button"
+    raw:
+      code: [-6042, 1105, -380, 1105, -380, 380, -1105, 380, -1105, 380, -1105, 380]
+    filters:
+      - delayed_off: 200ms
