@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace esphome {
@@ -58,8 +59,9 @@ class SignalLevel {
 };
 
 /// Finds the frequency of a remote whose button is held: listens on one frequency
-/// after the other, over and over, and keeps the strongest level of each. The
-/// remote pauses between pulses and frames, so a single look can miss it.
+/// after the other, over and over. The remote pauses between pulses and frames, so a
+/// single look can miss it. And a sensor that sends for half a second now and then is
+/// not the remote: what counts is the level a step reached in a third of the sweeps.
 class FrequencyScan {
  public:
   struct Result {
@@ -77,39 +79,54 @@ class FrequencyScan {
     this->from_ = from;
     this->step_ = std::max<uint32_t>(step, 1);
     const size_t steps = to > from ? (to - from) / this->step_ + 1 : 1;
-    this->peaks_.assign(std::min(steps, MAX_STEPS), SILENT);
+    this->steps_ = std::min(steps, MAX_STEPS);
+    this->levels_.assign(1, SILENT);
     this->at_ = 0;
     this->sweeps_ = 0;
     this->active_ = true;
   }
   void stop() {
     this->active_ = false;
-    this->peaks_.clear();
+    this->levels_.clear();
   }
   bool active() const { return this->active_; }
 
   /// The frequency to listen on now.
   uint32_t frequency() const { return this->frequency(this->at_); }
   uint32_t frequency(size_t step) const { return this->from_ + step * this->step_; }
-  void sample(int dbm) { this->peaks_[this->at_] = std::max<int>(this->peaks_[this->at_], dbm); }
+  void sample(int dbm) { this->levels_.back() = std::max<int>(this->levels_.back(), dbm); }
   void next() {
-    if (++this->at_ < this->peaks_.size())
+    this->levels_.push_back(SILENT);
+    if (++this->at_ < this->steps_)
       return;
     this->at_ = 0;
     this->sweeps_++;
   }
   /// How often the whole range was heard.
   uint32_t sweeps() const { return this->sweeps_; }
-  size_t steps() const { return this->peaks_.size(); }
-  int peak(size_t step) const { return this->peaks_[step]; }
+  size_t steps() const { return this->steps_; }
+  /// The level this step reached in a third of the sweeps.
+  int peak(size_t step) const {
+    std::vector<int16_t> levels;
+    for (size_t i = step; i < this->levels_.size(); i += this->steps_)
+      levels.push_back(this->levels_[i]);
+    if (levels.empty())
+      return SILENT;
+    const size_t rank = (levels.size() + 2) / 3 - 1;
+    std::nth_element(levels.begin(), levels.begin() + rank, levels.end(), std::greater<int16_t>());
+    return levels[rank];
+  }
 
   Result result() const {
     // Most of the range has no remote in it: its lower half is the noise.
-    std::vector<int16_t> sorted = this->peaks_;
+    std::vector<int16_t> peaks(this->steps_);
+    for (size_t i = 0; i < peaks.size(); i++)
+      peaks[i] = this->peak(i);
+    std::vector<int16_t> sorted = peaks;
     std::sort(sorted.begin(), sorted.end());
     const int noise = sorted[sorted.size() / 4];
-    const size_t top = std::max_element(this->peaks_.begin(), this->peaks_.end()) - this->peaks_.begin();
-    const int peak = this->peaks_[top];
+    const size_t top = std::max_element(peaks.begin(), peaks.end()) - peaks.begin();
+    const int peak = peaks[top];
     Result result{noise != SILENT && peak - noise >= MIN_ABOVE_NOISE, this->frequency(top), peak, noise};
     if (!result.found)
       return result;
@@ -117,13 +134,13 @@ class FrequencyScan {
     // while it is inside the filter: take the middle of them, not the first.
     const int edge = peak - 6;
     size_t low = top, high = top;
-    while (low > 0 && this->peaks_[low - 1] > edge)
+    while (low > 0 && peaks[low - 1] > edge)
       low--;
-    while (high + 1 < this->peaks_.size() && this->peaks_[high + 1] > edge)
+    while (high + 1 < peaks.size() && peaks[high + 1] > edge)
       high++;
     uint64_t weighted = 0, weights = 0;
     for (size_t i = low; i <= high; i++) {
-      const uint64_t weight = this->peaks_[i] - edge;
+      const uint64_t weight = peaks[i] - edge;
       weighted += weight * (i * static_cast<uint64_t>(this->step_));
       weights += weight;
     }
@@ -138,7 +155,8 @@ class FrequencyScan {
   bool active_{false};
   uint32_t from_{0};
   uint32_t step_{1};
-  std::vector<int16_t> peaks_;
+  size_t steps_{0};
+  std::vector<int16_t> levels_;  // of every step in every sweep, the last one is now
   size_t at_{0};
   uint32_t sweeps_{0};
 };

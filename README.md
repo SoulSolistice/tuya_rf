@@ -252,7 +252,7 @@ button:
 |--|--|--|
 |from, to|433.0MHz, 434.8MHz|the range, both in one of the bands of the CMT2300A. Make it at least 1MHz wide: what is quiet in it is taken for the noise|
 |step|100kHz|at least 8 and at most 100 steps in the range. The result is good to about half a step|
-|duration|8s|hold the button all the time|
+|duration|8s|hold the button all the time. Something that is heard only now and then, as a sensor, is not taken for the remote|
 |tune|true|listen (and send) on the frequency found, until the next restart. If the receiver is off it stays off|
 
 For a remote on 315MHz:

@@ -930,6 +930,22 @@ static void test_find_frequency() {
   look.run(3600);
   CHECK(look.logged("Remote heard at"));
   CHECK(look.settled());
+  // A sensor that sends for 0.64 s, now and then, is not the remote.
+  for (uint32_t late = 0; late < 2000; late += 90) {
+    Device sensor;
+    sensor.begin();
+    sensor.noise = true;
+    sensor.remote_mhz = 433.72;
+    sensor.rf.find_frequency(433000000, 434800000, 100000, 8000, true);
+    for (int i = 0; i < 2; i++) {
+      sensor.run(late + 100);
+      sensor.press(640000.0 / sensor.frame_us());
+      sensor.run(4000 - late);
+    }
+    sensor.run(500);
+    CHECK(sensor.logged("No remote heard"));
+    CHECK(sensor.settled());
+  }
   // Nobody there: said so, nothing changed.
   Device none;
   none.begin();
