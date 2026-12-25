@@ -12,7 +12,8 @@ There are several devices using the same CBU/SH4 combo.
 What you get in ESPHome:
 
 - the codes of your 433MHz remotes, in the log and in automations: one for each press, also in a
-  noisy room (see [how much better](#how-much-better) than before, measured on a simulated radio)
+  noisy room (see [how much better](#how-much-better) than before, on a simulated radio and
+  on real hardware)
 - those codes sent again from Home Assistant
 - [the frequency of a remote](#finding-the-frequency) that isn't on 433.92MHz, by holding its button
   for 8 seconds
@@ -331,7 +332,8 @@ A ceiling fan remote, 400 short presses (0.4 s) at each level:
 |7 dB|0 %|22 %|100|12|-|223 ms|
 
 Short taps, released anywhere between one and four frames, from a remote that stops there and then.
-A code takes two whole frames, so the shortest taps give nothing. A remote that sends exactly two
+A code takes two whole frames, so the shortest taps give nothing. In this model a remote that sends
+exactly two
 is received in 99 % of presses at 30 dB and 89 % at 9 dB (old: 100 % and 7 %).
 
 |signal over noise|old: right|wrong|nothing|new: right|wrong|nothing|
@@ -369,8 +371,26 @@ last differ too much from its reference.
 What this is and isn't: the signal levels come from a model of the radio
 (`tests/bench/radio_model.h`) fitted to noise recorded from a real module, because the chip's
 demodulator isn't documented. The difference between the two columns is the point, the dB
-values won't match your room. The new receive path, the signal levels and `find_frequency`
-have not been measured on real hardware yet.
+values won't match your room.
+
+### on real hardware
+
+Two Tuya S11 hubs in different rooms, one sending made-up codes to the other (T1-U, about 26 dB above
+the noise), with an RTL-SDR listening to both. A weather sensor nearby sends for 0.6 s every 32 s.
+
+|one press|presses|received|lost while the sensor sent|lost otherwise|twice or wrong|
+|--|--|--|--|--|--|
+|20 frames (1 s)|250|250|0|0|0|
+|4 frames|320|302|10|8|0|
+|3 frames|110|106|2|2|0|
+|2 frames|250|177|not told apart||0|
+
+With two frames more than every fourth press is lost: the radio often gives only noise for the first 50 ms of a
+signal. Two real remotes close to the hub, 51 presses of 9 buttons: 51 codes, all right. The receiver
+before this one got 20 of 35.
+
+Sent codes, measured with the RTL-SDR: pulses within 10 µs, pauses within 6 µs unless WiFi is busy for
+more than 2 ms at a time.
 
 ## where the ideas come from
 
