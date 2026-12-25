@@ -323,7 +323,7 @@ class CodeDecoder {
       complete = this->close_frame_(timing) || complete;
       const bool ends = length >= this->settings.end_us;
       if (ends)
-        complete = this->end_press_() || complete;
+        complete = this->end_press_(length) || complete;
       if (ends || length < this->settings.start_max_us) {
         // The silence before a press is not the remote's own gap.
         this->begin_frame_(ends ? -LONGEST_US : timing, ends);
@@ -355,7 +355,7 @@ class CodeDecoder {
     bool complete = false;
     if (running < 0 && length >= this->settings.end_us) {
       complete = this->close_frame_(running);
-      complete = this->end_press_() || complete;
+      complete = this->end_press_(length) || complete;
     } else if (this->in_press() && this->hold_over_(this->quiet_us_ + length)) {
       complete = this->end_press_();
     }
@@ -373,6 +373,18 @@ class CodeDecoder {
   uint32_t frames() const { return this->frames_; }
   /// The last completed code: the start gap, the data, the synthetic end gap.
   const std::vector<int32_t> &code() const { return this->code_; }
+  /// Why a press with a code ended, for the log: the silence that ended it, or 0 when no
+  /// good frame came for `quiet_us`.
+  struct End {
+    uint32_t frames, silence_us, quiet_us;
+    bool loud;
+  };
+  /// Of the press that ended since the last call. False if none did.
+  bool take_end(End &end) {
+    end = this->end_;
+    this->end_.frames = 0;
+    return end.frames != 0;
+  }
   /// A press ended without a code though a frame of it looked like one: that frame and the
   /// one before, empty if there is nothing new.
   void take_missed(std::vector<int32_t> &before, std::vector<int32_t> &frame) {
@@ -424,8 +436,12 @@ class CodeDecoder {
   }
 
   // The next frame is a new press. True when a lone frame was delivered.
-  bool end_press_() {
+  bool end_press_(uint32_t silence_us = 0) {
     const bool complete = this->deliver_lone_();
+    for (const Candidate &c : this->candidates_) {
+      if (c.delivered)
+        this->end_ = {c.count, silence_us, this->quiet_us_, this->loud_};
+    }
     if (!complete && !this->candidates_.empty() &&
         std::none_of(this->candidates_.begin(), this->candidates_.end(),
                      [](const Candidate &c) { return c.delivered; })) {
@@ -626,6 +642,7 @@ class CodeDecoder {
   bool in_frame_{false};
   bool loud_{false};
   std::vector<int32_t> missed_, missed_before_;
+  End end_{};
   bool wait_for_gap_{false};   // nothing before the next gap can be a frame
   bool start_unknown_{false};  // no gap of the remote before it
   std::vector<int32_t> frame_;

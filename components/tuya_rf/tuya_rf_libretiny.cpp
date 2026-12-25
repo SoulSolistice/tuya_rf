@@ -59,7 +59,8 @@ static constexpr uint32_t NOISE_FLOOR_INTERVAL_MS = 60000;
 static uint32_t IRAM_ATTR HOT edge_clock_us() {
 #ifdef TUYA_RF_TIMER_CLOCK
   // LibreTiny runs the RTOS tick from timer 0.
-  return timing::tick_clock(
+  static timing::ForwardClock forward;
+  const uint32_t now = timing::tick_clock(
       portTICK_PERIOD_MS * 1000, [] { return static_cast<uint32_t>(xTaskGetTickCount()); },
       [] { return (REG_READ(TIMER0_2_CTL) & TIMERCTL0_INT_BIT) != 0; },
       [] {
@@ -68,6 +69,7 @@ static uint32_t IRAM_ATTR HOT edge_clock_us() {
         }
         return static_cast<uint32_t>(REG_READ(TIMER0_2_READ_VALUE)) / (CFG_XTAL_FREQUENCE / 1000000);
       });
+  return forward(now, portTICK_PERIOD_MS * 1000);
 #else
   return micros();
 #endif
@@ -515,6 +517,12 @@ void TuyaRfComponent::receive_() {
 // For a remote that is heard but not understood: what was not enough for a code.
 void TuyaRfComponent::log_missed_() {
 #if ESPHOME_LOG_LEVEL >= ESPHOME_LOG_LEVEL_DEBUG
+  receive::CodeDecoder::End end;
+  if (this->decoder_.take_end(end)) {
+    ESP_LOGD(TAG, "Button released: %" PRIu32 " frames, %s for %" PRIu32 " ms%s", end.frames,
+             end.silence_us != 0 ? "silence" : "no good frame",
+             (end.silence_us != 0 ? end.silence_us : end.quiet_us) / 1000, end.loud ? ", signal still there" : "");
+  }
   std::vector<int32_t> frames[2];
   this->decoder_.take_missed(frames[0], frames[1]);
   if (frames[1].empty())
