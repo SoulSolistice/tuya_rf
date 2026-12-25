@@ -140,7 +140,9 @@ all the time. This is how a code is told from it:
    Anything with fewer than 7 pulses is dropped.
 6. one press gives one code, however long the button is held. Another code in the same press has to
    come three times: some remotes send one when the button is released, while two of the same damaged
-   frames are only noise. Sending a code in between, as an automation may do, doesn't start a new press. A gap of `end_pulse` ends the press, so two quick taps are two codes.
+   frames are only noise. Sending a code in between, as an automation may do, doesn't start a new press, and neither does
+   another sender that drowns the remote for up to 1.5 s. A gap of `end_pulse` ends the press, so two
+   quick taps are two codes.
 
 ### if a remote isn't received
 
@@ -252,7 +254,7 @@ button:
 |--|--|--|
 |from, to|433.0MHz, 434.8MHz|the range, both in one of the bands of the CMT2300A. Make it at least 1MHz wide: what is quiet in it is taken for the noise|
 |step|100kHz|at least 8 and at most 100 steps in the range. The result is good to about half a step|
-|duration|8s|hold the button all the time. Something that is heard only now and then, as a sensor, is not taken for the remote|
+|duration|8s|hold the button for at least 3 s of it, better all the time. Shorter signals, as from a sensor, are not taken for the remote|
 |tune|true|listen (and send) on the frequency found, until the next restart. If the receiver is off it stays off|
 
 For a remote on 315MHz:

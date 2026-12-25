@@ -134,7 +134,7 @@ async def tuya_rf_set_frequency_to_code(config, action_id, template_arg, args):
     return var
 
 
-# One look at a frequency takes SCAN_STEP_MS (tuya_rf_libretiny.cpp); the steps are
+# One look at a frequency takes FrequencyScan::STEP_MS (tuya_rf_signal.h); the steps are
 # limited by FrequencyScan::MAX_STEPS (tuya_rf_signal.h).
 FIND_STEP_MS = 27
 FIND_MAX_STEPS = 100

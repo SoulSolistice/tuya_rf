@@ -45,9 +45,6 @@ static constexpr uint32_t CHECK_INTERVAL_FAILED_MS = 60000;
 #ifdef USE_SENSOR
 static constexpr uint32_t NOISE_FLOOR_INTERVAL_MS = 60000;
 #endif
-// How long find_frequency listens on one step: longer than most remotes pause between
-// two frames. It comes back to every step several times.
-static constexpr uint32_t SCAN_STEP_MS = 25;
 
 void IRAM_ATTR HOT RemoteReceiverComponentStore::gpio_intr(RemoteReceiverComponentStore *arg) {
   arg->recorder.edge(micros(), polarity::rx_carrier_on(arg->pin.digital_read()));
@@ -468,6 +465,8 @@ void TuyaRfComponent::receive_() {
   }
 #endif
 
+  // Not `now`: last_busy_ may be later.
+  this->decoder_.set_loud(this->was_busy_ && millis() - this->last_busy_ < BUSY_MEMORY_MS);
   int32_t timing;
   bool any = false;
   while (recorder.pop(timing)) {
@@ -588,7 +587,7 @@ void TuyaRfComponent::scan_() {
     this->last_level_ = now;
     this->scan_state_.sample(RF_GetRssi());
   }
-  if (now - this->scan_tuned_ < SCAN_STEP_MS)
+  if (now - this->scan_tuned_ < signal::FrequencyScan::STEP_MS)
     return;
   this->scan_state_.next();
   if (now - this->scan_started_ >= this->scan_duration_ && this->scan_state_.sweeps() > 0) {
@@ -608,6 +607,7 @@ void TuyaRfComponent::scan_() {
 void TuyaRfComponent::end_scan_(bool finished) {
   if (!this->scan_state_.active())
     return;
+  this->level_.reset();
   if (finished) {
     const auto result = this->scan_state_.result();
     for (size_t i = 0; i < this->scan_state_.steps(); i++) {
@@ -619,6 +619,7 @@ void TuyaRfComponent::end_scan_(bool finished) {
                  "####################");
       }
     }
+    this->level_.reset(result.noise);  // the button may be held still
     if (!result.found) {
       ESP_LOGW(TAG,
                "No remote heard (strongest: %d dBm, noise: %d dBm). Hold the button from start to end, close by. "
@@ -639,7 +640,6 @@ void TuyaRfComponent::end_scan_(bool finished) {
   this->scan_state_.stop();
   this->scan_high_freq_.stop();
   RF_SetFrequency(this->frequency_);
-  this->level_.reset();
   if (this->receiver_disabled_) {
     this->go_standby_();
   } else {

@@ -87,6 +87,23 @@ static FrequencyScan::Result scan(uint32_t from, uint32_t to, uint32_t step, uin
   return result;
 }
 
+// A button held for a minute stays a remote, and is forgotten soon when it was not
+// known. A new source of noise becomes the noise in the end.
+static void test_held() {
+  SignalLevel level;
+  level.reset(-98);
+  CHECK(level.known() && level.noise_floor() == -98);
+  for (int i = 0; i < 60 * 200; i++)
+    level.sample(-30);
+  CHECK(level.above_noise() >= 50);
+  for (int i = 0; i < 30 * 60 * 200; i++)
+    level.sample(-40);
+  CHECK(level.above_noise() < 20);
+  for (int i = 0; i < 4 * 200; i++)
+    level.sample(-98 + i % 5);
+  CHECK(level.noise_floor() < -78);
+}
+
 static void test_scan() {
   // Wherever the remote is in the range, it is found to better than half a step.
   for (uint32_t remote = 433050000; remote <= 434750000; remote += 10000) {
@@ -115,6 +132,7 @@ static void test_scan() {
 
 int main() {
   test_level();
+  test_held();
   test_scan();
   if (failures) {
     std::printf("%d check(s) failed\n", failures);

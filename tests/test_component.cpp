@@ -132,6 +132,16 @@ struct World {
   uint32_t gap_us{6042};
   double remote_mhz{433.92};
   bool noise{false};
+  // Another sender, louder than the remote.
+  uint64_t jam_at{0}, jam_end{0};
+  bool jammed() const { return this->now >= this->jam_at && this->now < this->jam_end; }
+  void jam(uint32_t in_ms, uint32_t ms) {
+    this->jam_at = this->now + in_ms * 1000;
+    this->jam_end = this->jam_at + ms * 1000;
+  }
+  // How long the chip shows the strength of a carrier that is gone.
+  uint32_t rssi_hold_us{0};
+  uint64_t carrier_at{0};
 
   bool rx_level{false};
   bool tx_level{false};
@@ -233,6 +243,8 @@ struct World {
     this->carrier_(next);
     if (this->noise)
       next = std::min(next, std::max(this->noise_until, this->now + 1));
+    if (this->jam_end > this->now)
+      next = std::min(next, this->jammed() ? this->now + 250 - this->now % 250 : this->jam_at);
     return next;
   }
   void update_() {
@@ -243,13 +255,22 @@ struct World {
       this->noise_level = t > 0;
     }
     uint64_t next;
-    const bool carrier = this->carrier_(next);
-    const bool heard = this->in_tune() && this->now < this->press_end + 90000 && this->press_end != 0;
+    bool carrier = this->carrier_(next);
+    bool heard = this->in_tune() && this->now < this->press_end + 90000 && this->press_end != 0;
+    if (this->jammed()) {
+      uint64_t x = this->now / 250 * 0x9E3779B97F4A7C15ull;
+      x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+      carrier = ((x ^ (x >> 27)) >> 20 & 1) != 0;
+      heard = true;
+    }
     // Flat inside the receive filter, 0.4 dB less for every kHz outside.
     const double off_khz = std::abs(this->chip.rx_mhz() - this->remote_mhz) * 1000;
     const int floor = -110 + static_cast<int>(this->now / 1000 % 5);
     const int strength = -50 - static_cast<int>(std::max(0.0, off_khz - 100) * 0.4);
-    this->chip.rssi_dbm = carrier ? std::max(strength, floor) : floor;
+    if (carrier)
+      this->carrier_at = this->now;
+    const bool shown = carrier || (this->carrier_at != 0 && this->now < this->carrier_at + this->rssi_hold_us);
+    this->chip.rssi_dbm = shown ? std::max(strength, floor) : floor;
     const bool receiving = this->chip.state == CMT2300A_STA_RX && !this->chip.dead;
     const bool level = receiving && (heard ? carrier : this->noise && this->noise_level);
     if (level == this->rx_level)
@@ -493,6 +514,39 @@ static void test_min_snr() {
   for (const std::string &line : d.log)
     said += line.find("I Code ignored") == 0;
   CHECK(said == 1);
+}
+
+// A weather sensor drowns a held button for 0.64 s: still one press. The next press is
+// a new one, also when the sensor sent just before it.
+static void test_disturbed_press() {
+  for (uint32_t at = 300; at < 1300; at += 70) {
+    Device d;
+    d.begin();
+    d.noise = true;
+    d.run(500);
+    d.press(60);
+    d.jam(at, 640);
+    d.run(4000);
+    CHECK(d.rf.received.size() == 1 && d.got_code());
+    d.press(7);
+    d.run(1500);
+    CHECK(d.rf.received.size() == 2);
+    d.jam(100, 640);
+    d.run(800);
+    d.press(7);
+    d.run(1000);
+    CHECK(d.rf.received.size() == 3 && d.got_code(2));
+  }
+  // Something that never stops sending doesn't keep a press open for ever.
+  Device d;
+  d.begin();
+  d.run(500);
+  d.press(5);
+  d.jam(200, 3000);
+  d.run(3000);
+  d.press(10);
+  d.run(1000);
+  CHECK(d.rf.received.size() == 2 && d.got_code(1));
 }
 
 static void test_noise() {
@@ -930,6 +984,32 @@ static void test_find_frequency() {
   look.run(3600);
   CHECK(look.logged("Remote heard at"));
   CHECK(look.settled());
+  // Its button still held after the search: that is a remote, not the noise there.
+  Device held;
+  held.rssi_hold_us = 20000;
+  held.begin();
+  held.noise = true;
+  held.run(300);
+  held.press(1000);
+  held.rf.find_frequency(433000000, 434800000, 100000, 3000, true);
+  held.run(8000);
+  held.log.clear();
+  held.rf.transmit(CODE, 1, 0);
+  CHECK(held.logged("Another remote is still sending"));
+  // Held for 3.3 s of 8, whenever that is.
+  for (uint32_t late = 0; late <= 4500; late += 300) {
+    Device early;
+    early.begin();
+    early.noise = true;
+    early.remote_mhz = 433.72;
+    early.rf.find_frequency(433000000, 434800000, 100000, 8000, true);
+    early.run(late);
+    early.press(3300000.0 / early.frame_us());
+    early.run(8500 - late);
+    early.configured = early.chip.rx_mhz();
+    CHECK(early.logged("Remote heard at") && std::abs(early.configured - 433.72) < 0.06);
+    CHECK(early.settled());
+  }
   // A sensor that sends for 0.64 s, now and then, is not the remote.
   for (uint32_t late = 0; late < 2000; late += 90) {
     Device sensor;
@@ -1099,6 +1179,7 @@ int main(int argc, char **) {
   test_released_anywhere();
   test_unheard();
   test_min_snr();
+  test_disturbed_press();
   test_noise();
   test_clock_wrap();
   test_restart_has_no_ghost();

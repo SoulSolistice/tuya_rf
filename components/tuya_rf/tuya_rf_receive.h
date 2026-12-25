@@ -356,11 +356,15 @@ class CodeDecoder {
     if (running < 0 && length >= this->settings.end_us) {
       complete = this->close_frame_(running);
       complete = this->end_press_() || complete;
-    } else if (this->in_press() && this->quiet_us_ + length >= this->hold_us_()) {
+    } else if (this->in_press() && this->hold_over_(this->quiet_us_ + length)) {
       complete = this->end_press_();
     }
     return complete;
   }
+
+  /// Whether something strong is on the air. While it is, a press with no good frame is
+  /// more likely disturbed by another sender than over: after a release it is silent.
+  void set_loud(bool loud) { this->loud_ = loud; }
 
   bool in_frame() const { return this->in_frame_; }
   /// Whether a frame that looked like a code came lately: a press may be going on.
@@ -388,6 +392,7 @@ class CodeDecoder {
   static constexpr int32_t LONGEST_US = 20000;  // no pulse of a remote is longer
   static constexpr uint32_t MAX_AVERAGED = 16;
   static constexpr uint32_t HOLD_FRAMES = 3;
+  static constexpr uint32_t LOUD_HOLD_US = 1500000;  // weather sensors send for 0.6 s
   static constexpr uint32_t VOTES_FOR_ANOTHER = 3;
 
   // Noise can fill the silence after a press, so that no gap of end_us ends it. Then
@@ -400,10 +405,14 @@ class CodeDecoder {
     return HOLD_FRAMES * longest + longest / 2;
   }
 
+  bool hold_over_(uint32_t quiet_us) const {
+    return quiet_us >= this->hold_us_() && (!this->loud_ || quiet_us >= LOUD_HOLD_US);
+  }
+
   // Lets time pass. True when that ended the press and delivered a lone frame.
   bool age_(uint32_t length) {
     this->quiet_us_ += std::min<uint32_t>(length, 0x3FFFFFFF);
-    return this->quiet_us_ >= this->hold_us_() && this->end_press_();
+    return this->hold_over_(this->quiet_us_) && this->end_press_();
   }
 
   // The next frame is a new press. True when a lone frame was delivered.
@@ -601,6 +610,7 @@ class CodeDecoder {
   }
 
   bool in_frame_{false};
+  bool loud_{false};
   bool wait_for_gap_{false};   // nothing before the next gap can be a frame
   bool start_unknown_{false};  // no gap of the remote before it
   std::vector<int32_t> frame_;

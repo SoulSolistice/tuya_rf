@@ -23,6 +23,13 @@ class SignalLevel {
     this->floor_ = 0;
     this->restart_peak();
   }
+  /// The same when the noise there is known, as after a search.
+  void reset(int noise) {
+    this->samples_ = SETTLE;
+    this->floor_ = noise * SCALE;
+    this->skipped_ = 0;
+    this->restart_peak();
+  }
   void restart_peak() { this->peak_ = INT16_MIN; }
 
   void sample(int dbm) {
@@ -37,8 +44,15 @@ class SignalLevel {
       return;
     }
     // A small step towards every sample, as rtl_433 estimates its noise level: it
-    // ends at the median, and a press is too short to pull it up.
-    this->floor_ += dbm * SCALE > this->floor_ ? 1 : -1;
+    // ends at the median. A smaller one towards a remote, whose button may be held for
+    // long, and a larger one back when that was taken for the noise.
+    const int above = dbm - this->floor_ / SCALE;
+    if (above >= FAR_DB) {
+      if (++this->skipped_ < 16)
+        return;
+      this->skipped_ = 0;
+    }
+    this->floor_ += dbm * SCALE > this->floor_ ? 1 : above <= -FAR_DB ? -8 : -1;
   }
 
   /// Whether enough was heard for the floor to mean something.
@@ -52,16 +66,18 @@ class SignalLevel {
  protected:
   static constexpr int SCALE = 64;  // floor_ is in 1/64 dB
   static constexpr int SETTLE = 32;
+  static constexpr int FAR_DB = 15;
   int samples_{0};
   int16_t first_[SETTLE]{};
   int floor_{0};
+  int skipped_{0};
   int peak_{INT16_MIN};
 };
 
 /// Finds the frequency of a remote whose button is held: listens on one frequency
 /// after the other, over and over. The remote pauses between pulses and frames, so a
 /// single look can miss it. And a sensor that sends for half a second now and then is
-/// not the remote: what counts is the level a step reached in a third of the sweeps.
+/// not the remote: what counts is the level a step kept for a while.
 class FrequencyScan {
  public:
   struct Result {
@@ -73,6 +89,10 @@ class FrequencyScan {
   /// A remote has to stand out by this much. rtl_433 asks for 9 dB.
   static constexpr int MIN_ABOVE_NOISE = 10;
   static constexpr size_t MAX_STEPS = 100;
+  /// How long to listen on one step: longer than most remotes pause between two frames.
+  /// Every step gets its turn several times.
+  static constexpr uint32_t STEP_MS = 25;
+  static constexpr uint32_t HELD_MS = 2000;
 
   /// Listens on `from`, `from` + `step`, ... up to `to`.
   void start(uint32_t from, uint32_t to, uint32_t step) {
@@ -105,16 +125,22 @@ class FrequencyScan {
   /// How often the whole range was heard.
   uint32_t sweeps() const { return this->sweeps_; }
   size_t steps() const { return this->steps_; }
-  /// The level this step reached in a third of the sweeps.
+  /// The level this step kept for HELD_MS: that it reached in three of four sweeps in a
+  /// row.
   int peak(size_t step) const {
-    std::vector<int16_t> levels;
-    for (size_t i = step; i < this->levels_.size(); i += this->steps_)
-      levels.push_back(this->levels_[i]);
-    if (levels.empty())
-      return SILENT;
-    const size_t rank = (levels.size() + 2) / 3 - 1;
-    std::nth_element(levels.begin(), levels.begin() + rank, levels.end(), std::greater<int16_t>());
-    return levels[rank];
+    const size_t sweeps = this->levels_.size() / this->steps_;
+    const size_t wanted = std::max<size_t>(3, (HELD_MS + this->steps_ * STEP_MS - 1) / (this->steps_ * STEP_MS));
+    const size_t held = std::min(sweeps, wanted);
+    const size_t rank = (3 * held + 3) / 4;
+    int best = SILENT;
+    std::vector<int16_t> levels(held);
+    for (size_t first = 0; held > 0 && first + held <= sweeps; first++) {
+      for (size_t i = 0; i < held; i++)
+        levels[i] = this->levels_[(first + i) * this->steps_ + step];
+      std::nth_element(levels.begin(), levels.begin() + rank - 1, levels.end(), std::greater<int16_t>());
+      best = std::max<int>(best, levels[rank - 1]);
+    }
+    return best;
   }
 
   Result result() const {
