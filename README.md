@@ -100,9 +100,10 @@ to TX mode, the code is sent, then it is switched back to RX mode (or to standby
 Two remotes at once and neither is understood, so a send first waits until no other one is heard, for
 `wait_for_quiet` at most. Everything else in the device waits as well while a code is sent.
 
-Interrupts are off only from the first pulse of a frame to its last, where the timing has to be exact.
-In the pauses between frames WiFi can work, which may make a pause a little longer, never shorter.
-For that a code should start or end with its pause, as every code in the log does.
+Interrupts are off only from 1 ms before the first pulse of a frame to its last, where the timing has to
+be exact. In the rest of a pause WiFi can work. The pause keeps its length, unless WiFi needs more than
+2 ms at a time; it is never shorter. For that a code should start or end with its pause, as every code in
+the log does.
 
 With the logger at `DEBUG` every send says how long it waited, and how long the radio took to
 switch from receiving to sending.

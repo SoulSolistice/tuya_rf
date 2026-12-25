@@ -11,11 +11,15 @@
 #include "globals.h"
 #include "tuya_rf_receive.h"
 #include "tuya_rf_signal.h"
+#include "tuya_rf_timing.h"
 #include <memory>
 #include <vector>
 
 namespace esphome {
 namespace tuya_rf {
+
+/// The step in which the clock can jump, see timing::PauseTimer.
+int32_t clock_tick_us();
 
 #if defined(USE_LIBRETINY)
 struct RemoteReceiverComponentStore {
@@ -32,7 +36,7 @@ class TuyaRfComponent : public remote_base::RemoteTransmitterBase,
  public:
   explicit TuyaRfComponent(InternalGPIOPin *sclk_pin, InternalGPIOPin *mosi_pin, InternalGPIOPin *csb_pin,
                            InternalGPIOPin *fcsb_pin, InternalGPIOPin *tx_pin, InternalGPIOPin *rx_pin)
-      : remote_base::RemoteTransmitterBase(tx_pin), remote_base::RemoteReceiverBase(rx_pin) {
+      : remote_base::RemoteTransmitterBase(tx_pin), remote_base::RemoteReceiverBase(rx_pin), pause_(clock_tick_us()) {
     this->sclk_pin_ = sclk_pin;
     this->mosi_pin_ = mosi_pin;
     this->csb_pin_ = csb_pin;
@@ -79,6 +83,7 @@ class TuyaRfComponent : public remote_base::RemoteTransmitterBase,
 
   void await_target_time_();
   void wait_us_(uint32_t usec);
+  void wait_pause_(uint32_t usec);
   uint32_t wait_for_quiet_();
   int sample_level_();
   bool radio_result_(int res, const char *next);
@@ -97,6 +102,7 @@ class TuyaRfComponent : public remote_base::RemoteTransmitterBase,
   void tx_pin_drive_(bool drive);
   void set_receiver(bool on);
   uint32_t target_time_;
+  timing::PauseTimer pause_;
 #if defined(USE_LIBRETINY)
   RemoteReceiverComponentStore store_;
   HighFrequencyLoopRequester high_freq_;

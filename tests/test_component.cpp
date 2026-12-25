@@ -149,6 +149,9 @@ struct World {
   bool beken_clock{false};
   uint64_t lag{0}, corrected_at{0};
   uint32_t correct_after{2500};
+  // WiFi takes the CPU for this long, every 1.5 ms while interrupts are on.
+  uint32_t wifi_us{0};
+  uint64_t wifi_at{0};
   uint64_t clock() {
     if (this->locks == 0 && this->now >= this->corrected_at)
       this->lag = 0;
@@ -306,10 +309,13 @@ Application App;
 void Application::feed_wdt() {}
 uint32_t millis() { return ::millis(); }
 uint32_t micros() {
+  if (world->wifi_us > 0 && world->locks == 0 && world->now >= world->wifi_at) {
+    world->wifi_at = world->now + world->wifi_us + 1500;
+    world->advance(world->wifi_us);
+  }
   world->advance(1);
   return static_cast<uint32_t>(world->clock());
 }
-void delayMicroseconds(uint32_t us) { world->advance(us); }
 bool ISRInternalGPIOPin::digital_read() { return this->pin_ == RX_PIN && world->rx_level; }
 bool InternalGPIOPin::digital_read() { return this->pin_ == RX_PIN && world->rx_level; }
 void InternalGPIOPin::pin_mode(gpio::Flags flags) {
@@ -644,14 +650,17 @@ static void test_learn_and_replay() {
     CHECK(std::abs(again[i] - copied[i]) <= 60);
 }
 
-// Interrupts are off from the first mark of a frame to its last, not in the pauses. And
-// the pauses are never shorter than asked, whenever the clock jumps.
+// Interrupts are off from just before the first mark of a frame to its last, not in the
+// rest of a pause. And the pauses are as long as asked, whenever the clock jumps and
+// whatever WiFi does meanwhile. Only when it is busy for 2 ms at a time they get longer.
 static void test_send_pauses() {
   const Timings code = {-6042, 380, -1105, 1105, -380, 1105, -380, 1105, -380, 1105, -3000};
   const uint32_t marks_us = 380 + 1105 + 4 * 1105 + 3 * 380;
   for (uint32_t wait : {0u, 8000u}) {
     for (uint32_t correct_after = 100; correct_after < 20000; correct_after += 700) {
+      const uint32_t wifi = (const uint32_t[]) {0, 300, 900, 2600}[correct_after / 100 % 4];
       Device d;
+      d.wifi_us = wifi;
       d.beken_clock = true;
       d.correct_after = correct_after;
       d.begin();
@@ -662,9 +671,9 @@ static void test_send_pauses() {
       for (size_t i = 0; i < air.size(); i++) {
         const bool pause = i % 10 == 9;
         const int32_t want = pause ? -static_cast<int32_t>(3000 + wait + 6042) : code[i % 10 + 1];
-        CHECK(std::abs(air[i] - want) <= (pause ? 40 : 5) && (!pause || air[i] <= want));
+        CHECK(std::abs(air[i] - want) <= 5 || (pause && wifi > 2000 && air[i] < want && air[i] > want - 17000));
       }
-      CHECK(d.longest_lock < marks_us + 100);
+      CHECK(d.longest_lock < marks_us + 1100);
       CHECK(d.settled());
     }
   }

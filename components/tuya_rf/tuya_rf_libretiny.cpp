@@ -9,6 +9,9 @@
 #include <cstdio>
 #include <new>
 #ifdef USE_LIBRETINY
+#if __has_include(<FreeRTOS.h>)
+#include <FreeRTOS.h>
+#endif
 
 namespace esphome {
 namespace tuya_rf {
@@ -32,6 +35,9 @@ static constexpr uint32_t QUIET_SAMPLE_US = 400;
 static constexpr uint32_t QUIET_SAMPLES = 6;
 static constexpr uint32_t QUIET_SAMPLES_AFTER_REMOTE = 30;
 static constexpr uint32_t BUSY_MEMORY_MS = 100;
+// Interrupts go off this long before the first mark of a frame, so that what WiFi does
+// then doesn't delay it.
+static constexpr uint32_t PAUSE_LOCKED_US = 1000;
 // How often to look whether the radio still receives, and how long to leave one
 // alone that does not come back.
 static constexpr uint32_t CHECK_INTERVAL_MS = 5000;
@@ -285,17 +291,22 @@ void TuyaRfComponent::restart_reception_(bool same_press) {
   this->level_.restart_peak();
 }
 
-// With interrupts enabled: WiFi and the RTOS keep running, which can make it longer.
-// Never shorter, and not with micros(): on LibreTiny's Beken targets it loses the time
-// interrupts were off for a frame, and gets it back in one step whenever the SDK
-// corrects its tick count, as in the middle of this wait. delayMicroseconds() reads the
-// hardware timer. In steps, because beyond the timer's period of 2 ms it can miss its
-// end.
+int32_t clock_tick_us() {
+#ifdef portTICK_PERIOD_MS
+  return portTICK_PERIOD_MS * 1000;
+#else
+  return 2000;
+#endif
+}
+
 void TuyaRfComponent::wait_us_(uint32_t usec) {
-  while (usec > 0) {
-    const uint32_t step = std::min<uint32_t>(usec, 1000);
-    delayMicroseconds(step);
-    usec -= step;
+  this->pause_.start(micros());
+  this->wait_pause_(usec);
+}
+
+// Until `usec` after pause_ was started.
+void TuyaRfComponent::wait_pause_(uint32_t usec) {
+  while (this->pause_.elapsed(micros()) < usec) {
     App.feed_wdt();
   }
 }
@@ -367,15 +378,20 @@ void IRAM_ATTR TuyaRfComponent::send_internal(uint32_t send_times, uint32_t send
   this->tx_pin_drive_(true);
 
   // Lead-in with the carrier off; the timing of this gap is not critical.
-  this->wait_us_(4700 - 2200);
+  this->pause_.start(micros());
+  uint32_t pause = 4700 - 2200 + space_before;
   for (uint32_t i = 0; i < send_times; i++) {
-    // Dumped codes start with the gap between two frames: time for WiFi.
-    this->wait_us_(space_before);
+    // Interrupts stay on for most of the pause: time for WiFi.
+    if (pause > PAUSE_LOCKED_US)
+      this->wait_pause_(pause - PAUSE_LOCKED_US);
     {
-      // Interrupts off from the first mark of a frame to its last only, where the
-      // edges need exact timing. Re-anchored every frame, see wait_us_() about the
-      // clock.
+      // Off up to the last mark, where the edges need exact timing. Re-anchored every
+      // frame, the clock may have jumped (timing::PauseTimer).
       InterruptLock lock;
+      // Low already. Without it the first mark starts up to 40 us late: after WiFi ran,
+      // the code that sets the pin has to come from flash again.
+      this->RemoteTransmitterBase::pin_->digital_write(false);
+      this->wait_pause_(pause);
       this->target_time_ = 0;
       for (size_t k = first; k < last; k++) {
         const int32_t item = items[k];
@@ -387,10 +403,11 @@ void IRAM_ATTR TuyaRfComponent::send_internal(uint32_t send_times, uint32_t send
         App.feed_wdt();
       }
       this->space_(0);  // the last item ends: carrier off
+      this->pause_.start(micros());
     }
-    this->wait_us_(space_after + (i + 1 < send_times ? send_wait : 0));
+    pause = space_after + send_wait + space_before;
   }
-  this->wait_us_(2000);
+  this->wait_pause_(space_after + 2000);
 
   this->transmitting_ = false;
   this->tx_pin_drive_(false);  // before the radio may drive GPIO1 again (rx mode)
