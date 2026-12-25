@@ -92,6 +92,7 @@ class TuyaRfComponent : public remote_base::RemoteTransmitterBase,
   void restart_reception_(bool same_press);
   void receive_();
   void code_received_();
+  void log_missed_();
   bool usable_();
   void report_unheard_();
   bool may_say_();

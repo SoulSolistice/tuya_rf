@@ -373,6 +373,14 @@ class CodeDecoder {
   uint32_t frames() const { return this->frames_; }
   /// The last completed code: the start gap, the data, the synthetic end gap.
   const std::vector<int32_t> &code() const { return this->code_; }
+  /// A press ended without a code though a frame of it looked like one: that frame and the
+  /// one before, empty if there is nothing new.
+  void take_missed(std::vector<int32_t> &before, std::vector<int32_t> &frame) {
+    before.clear();
+    frame.clear();
+    std::swap(before, this->missed_before_);
+    std::swap(frame, this->missed_);
+  }
   /// How many equal frames it was built from.
   uint32_t repeats() const { return this->repeats_; }
 
@@ -418,6 +426,12 @@ class CodeDecoder {
   // The next frame is a new press. True when a lone frame was delivered.
   bool end_press_() {
     const bool complete = this->deliver_lone_();
+    if (!complete && !this->candidates_.empty() &&
+        std::none_of(this->candidates_.begin(), this->candidates_.end(),
+                     [](const Candidate &c) { return c.delivered; })) {
+      this->missed_ = this->candidates_.back().sum;
+      this->missed_before_ = this->frame_;  // close_frame_() left it there
+    }
     this->candidates_.clear();
     this->before_.clear();
     this->doubt_ = false;
@@ -611,6 +625,7 @@ class CodeDecoder {
 
   bool in_frame_{false};
   bool loud_{false};
+  std::vector<int32_t> missed_, missed_before_;
   bool wait_for_gap_{false};   // nothing before the next gap can be a frame
   bool start_unknown_{false};  // no gap of the remote before it
   std::vector<int32_t> frame_;

@@ -11,6 +11,15 @@
 #ifdef USE_LIBRETINY
 #if __has_include(<FreeRTOS.h>)
 #include <FreeRTOS.h>
+#include <task.h>
+#endif
+#if defined(LT_BK72XX) && !defined(LT_BK7231Q) && __has_include("bk_timer.h")
+extern "C" {
+#include "include.h"
+#include "arm_arch.h"
+#include "bk_timer.h"
+}
+#define TUYA_RF_TIMER_CLOCK
 #endif
 
 namespace esphome {
@@ -46,8 +55,26 @@ static constexpr uint32_t CHECK_INTERVAL_FAILED_MS = 60000;
 static constexpr uint32_t NOISE_FLOOR_INTERVAL_MS = 60000;
 #endif
 
+// The clock of the recorder, only with interrupts off.
+static uint32_t IRAM_ATTR HOT edge_clock_us() {
+#ifdef TUYA_RF_TIMER_CLOCK
+  // LibreTiny runs the RTOS tick from timer 0.
+  return timing::tick_clock(
+      portTICK_PERIOD_MS * 1000, [] { return static_cast<uint32_t>(xTaskGetTickCount()); },
+      [] { return (REG_READ(TIMER0_2_CTL) & TIMERCTL0_INT_BIT) != 0; },
+      [] {
+        REG_WRITE(TIMER0_2_READ_CTL, (TIMER0_2_READ_INDEX_0 << TIMER0_2_READ_INDEX_POSI) | TIMER0_2_READ_OP_BIT);
+        for (int i = 0; i < 1000 && (REG_READ(TIMER0_2_READ_CTL) & TIMER0_2_READ_OP_BIT); i++) {
+        }
+        return static_cast<uint32_t>(REG_READ(TIMER0_2_READ_VALUE)) / (CFG_XTAL_FREQUENCE / 1000000);
+      });
+#else
+  return micros();
+#endif
+}
+
 void IRAM_ATTR HOT RemoteReceiverComponentStore::gpio_intr(RemoteReceiverComponentStore *arg) {
-  arg->recorder.edge(micros(), polarity::rx_carrier_on(arg->pin.digital_read()));
+  arg->recorder.edge(edge_clock_us(), polarity::rx_carrier_on(arg->pin.digital_read()));
 }
 
 // Whether there is a radio. Without one ESPHome does not run loop(), so nothing that is
@@ -278,7 +305,8 @@ void TuyaRfComponent::go_standby_() {
 void TuyaRfComponent::restart_reception_(bool same_press) {
   {
     InterruptLock lock;
-    this->store_.recorder.reset(micros(), polarity::rx_carrier_on(this->RemoteReceiverBase::pin_->digital_read()));
+    this->store_.recorder.reset(edge_clock_us(),
+                                polarity::rx_carrier_on(this->RemoteReceiverBase::pin_->digital_read()));
   }
   if (same_press) {
     this->decoder_.pause();
@@ -442,10 +470,8 @@ void TuyaRfComponent::receive_() {
   auto &recorder = this->store_.recorder;
   int32_t running;
   {
-    // micros() included: on LibreTiny's Beken targets it keeps state that a call
-    // from the interrupt in between would upset.
     InterruptLock lock;
-    running = recorder.settle(micros(), polarity::rx_carrier_on(this->RemoteReceiverBase::pin_->digital_read()));
+    running = recorder.settle(edge_clock_us(), polarity::rx_carrier_on(this->RemoteReceiverBase::pin_->digital_read()));
   }
 
   const uint32_t now = millis();
@@ -483,6 +509,29 @@ void TuyaRfComponent::receive_() {
   // `running` is from before those timings.
   if (!any && this->decoder_.idle(running))
     this->code_received_();
+  this->log_missed_();
+}
+
+// For a remote that is heard but not understood: what was not enough for a code.
+void TuyaRfComponent::log_missed_() {
+#if ESPHOME_LOG_LEVEL >= ESPHOME_LOG_LEVEL_DEBUG
+  std::vector<int32_t> frames[2];
+  this->decoder_.take_missed(frames[0], frames[1]);
+  if (frames[1].empty())
+    return;
+  ESP_LOGD(TAG, "Not enough for a code, two frames of it have to be equal:");
+  for (const auto &frame : frames) {
+    char text[200];
+    size_t at = 0;
+    for (size_t i = 0; i < frame.size(); i++) {
+      at += snprintf(text + at, sizeof(text) - at, " %" PRId32, frame[i]);
+      if (at > sizeof(text) - 12 || i + 1 == frame.size()) {
+        ESP_LOGD(TAG, " %s%s", text, i + 1 == frame.size() ? " ." : "");
+        at = 0;
+      }
+    }
+  }
+#endif
 }
 
 // Keeps what other people's remotes cause from filling the log.

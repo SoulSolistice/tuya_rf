@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 
+using esphome::tuya_rf::timing::tick_clock;
 using esphome::tuya_rf::timing::time_reached;
 
 static int failures = 0;
@@ -31,7 +32,30 @@ static uint32_t waited(uint32_t now, uint32_t target) {
   return t - now;
 }
 
+// A timer that runs on while it is read, and a tick that is counted `late` us after it
+// is due unless interrupts are off. Read at every moment around a tick.
+static void test_tick_clock() {
+  for (uint32_t late = 0; late < 40; late++) {
+    for (uint32_t start = 3900; start < 4100; start++) {
+      uint32_t now = start;
+      const uint32_t counted = start < 4000 + late ? 1 : 2;  // it stays so: interrupts are off
+      const uint32_t got = tick_clock(
+          2000, [&] { return counted; },
+          [&] {
+            now++;
+            return now / 2000 > counted;
+          },
+          [&] {
+            now += 2;
+            return now % 2000;
+          });
+      CHECK(got >= start && got <= now);
+    }
+  }
+}
+
 int main() {
+  test_tick_clock();
   // Plain cases.
   CHECK(!time_reached(1000, 1500));
   CHECK(time_reached(1500, 1500));
