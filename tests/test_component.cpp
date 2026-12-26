@@ -142,6 +142,9 @@ struct World {
   // How long the chip shows the strength of a carrier that is gone.
   uint32_t rssi_hold_us{0};
   uint64_t carrier_at{0};
+  // How long the chip gives noise when a remote starts, and how strong the remote is.
+  uint32_t deaf_us{0};
+  int remote_dbm{-50};
 
   bool rx_level{false};
   bool tx_level{false};
@@ -256,7 +259,8 @@ struct World {
     }
     uint64_t next;
     bool carrier = this->carrier_(next);
-    bool heard = this->in_tune() && this->now < this->press_end + 90000 && this->press_end != 0;
+    bool heard = this->in_tune() && this->now < this->press_end + 90000 && this->press_end != 0 &&
+                 this->now >= this->press_at + this->deaf_us;
     if (this->jammed()) {
       uint64_t x = this->now / 250 * 0x9E3779B97F4A7C15ull;
       x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
@@ -266,7 +270,7 @@ struct World {
     // Flat inside the receive filter, 0.4 dB less for every kHz outside.
     const double off_khz = std::abs(this->chip.rx_mhz() - this->remote_mhz) * 1000;
     const int floor = -110 + static_cast<int>(this->now / 1000 % 5);
-    const int strength = -50 - static_cast<int>(std::max(0.0, off_khz - 100) * 0.4);
+    const int strength = this->remote_dbm - static_cast<int>(std::max(0.0, off_khz - 100) * 0.4);
     if (carrier)
       this->carrier_at = this->now;
     const bool shown = carrier || (this->carrier_at != 0 && this->now < this->carrier_at + this->rssi_hold_us);
@@ -457,6 +461,26 @@ static void test_press() {
     d.press(3);
     d.run(d.frame_us() * 3 / 1000 + 130);
     CHECK(d.rf.received.size() == tap + 1 && d.got_code(tap));
+  }
+}
+
+// The radio gives noise for most of the first frame of a tap, the second is all there is.
+static void test_short_tap() {
+  for (int dbm : {-50, -98}) {
+    uint32_t right = 0;
+    for (uint32_t wait = 300; wait < 400; wait += 5) {
+      Device d;
+      d.begin();
+      d.noise = true;
+      d.remote_dbm = dbm;
+      d.deaf_us = d.frame_us() * 7 / 10;
+      d.run(wait);
+      d.press(2);
+      d.run(500);
+      CHECK(d.rf.received.empty() || (d.rf.received.size() == 1 && d.got_code() && d.logged("from a single frame")));
+      right += d.rf.received.size();
+    }
+    CHECK(dbm == -50 ? right >= 18 : right == 0);  // of 20
   }
 }
 
@@ -1198,6 +1222,7 @@ int main(int argc, char **) {
     return 0;
   }
   test_press();
+  test_short_tap();
   test_released_anywhere();
   test_unheard();
   test_min_snr();

@@ -513,6 +513,7 @@ void TuyaRfComponent::receive_() {
   bool any = false;
   while (recorder.pop(timing)) {
     any = true;
+    this->decoder_.set_strong(this->level_.above_noise() >= REMOTE_ABOVE_NOISE);
     if (this->decoder_.feed(timing))
       this->code_received_();
     // The strength of a code is that of its press, not of the noise before it.
@@ -522,6 +523,7 @@ void TuyaRfComponent::receive_() {
         this->level_.restart_peak();
     }
   }
+  this->decoder_.set_strong(this->level_.above_noise() >= REMOTE_ABOVE_NOISE);
   // `running` is from before those timings.
   if (!any && this->decoder_.idle(running))
     this->code_received_();

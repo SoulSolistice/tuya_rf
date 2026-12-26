@@ -138,6 +138,9 @@ all the time. This is how a code is told from it:
 4. a frame that came only once is taken at the end of the press if there is no doubt about it: it
    has the remote's own gap before and after it, no odd pulse in it, and nothing else in the press
    contradicts it. A button released in the middle of a frame gives no code rather than half a one.
+   15 dB or more above the noise the last frame of a press will do as well, followed by a longer pause
+   than the remote's own, if it holds whole bytes: the radio often gives only noise for the first frame
+   or two of a short press.
 5. what doesn't look like a code has to come twice in a row: a code uses one or two pulse widths
    and one or two gap widths over and over, noise uses all of them and doesn't repeat itself.
    Anything with fewer than 7 pulses is dropped.
@@ -408,8 +411,14 @@ the noise), with an RTL-SDR listening to both. A weather sensor nearby sends for
 |2 frames|250|177|not told apart||0|
 
 With two frames more than every fourth press is lost: the radio often gives only noise for the first 50 ms of a
-signal. Two real remotes close to the hub, 51 presses of 9 buttons: 51 codes, all right. The receiver
-before this one got 20 of 35.
+signal. That was before a single last frame counted. In the logs of 2784 made-up presses, 168 of those
+missed would now give their code, none a wrong one. In a simulation with that noise, three frames
+arrive in 80 % of presses instead of 55 %, and a button released anywhere gives a wrong code in less than 0.1 %.
+
+Two real remotes, 16 buttons: 47 of 51 presses close to the hub, 68 of 69 from another room (10 to 18 dB),
+and one code with a pulse missing. The receiver before this one got 20 of 35, close by. 76 taps as short as
+possible, right next to the hub, once a single last frame counted: 74. The other two were turned down because
+their first frame came in as one long pulse, which is no longer a reason.
 
 Sent codes, measured with the RTL-SDR: pulses within 10 µs, pauses within 6 µs unless WiFi is busy for
 more than 2 ms at a time.

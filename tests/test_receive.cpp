@@ -635,6 +635,105 @@ static void test_press() {
     }
   }
 
+  // A strong press of which only the last frame came through: noise, the remote's gap, the
+  // frame, silence, or noise after a gap longer than the remote's. Not so with a weak one,
+  // with more bits than whole bytes, an odd pulse, no gap before, a shorter one after,
+  // min_repeats 2, or another flawless frame that differs.
+  enum { GOOD, WEAK, NOT_BYTES, ODD_PULSE, NO_GAP, SHORT_AFTER, TWICE, ANOTHER, CASES };
+  for (int which = GOOD; which < CASES; which++) {
+    for (bool noise_after : {false, true}) {
+      CodeDecoder last;
+      last.set_strong(which != WEAK);
+      last.settings.min_repeats = which == TWICE ? 2 : 1;
+      Timings code = A;
+      if (which == NOT_BYTES)
+        code.resize(code.size() - 2);
+      if (which == ODD_PULSE)
+        code[20] = -4000;
+      for (int32_t timing : {-9000, 340, -640, 420, -870, 610, -300, 2900, -280, 1130, -470})
+        CHECK(!last.feed(timing));
+      if (which == ANOTHER) {
+        for (int32_t timing : frame_of(B, -6900))
+          CHECK(!last.feed(timing));
+        for (int32_t timing : {-7900, 340, -640, 420, -870, 610, -300, 2900, -280, 1130, -470})
+          CHECK(!last.feed(timing));
+      }
+      for (int32_t timing : frame_of(code, which == NO_GAP ? -3000 : which == SHORT_AFTER ? -9000 : -6042))
+        CHECK(!last.feed(timing));
+      if (which == SHORT_AFTER) {
+        for (int32_t timing : {-6500, 340})
+          CHECK(!last.feed(timing));
+      }
+      bool taken = false;
+      if (noise_after) {
+        taken = last.feed(-21000);
+        for (int i = 0; i < 400; i++)
+          taken |= last.feed(i % 2 ? -640 - i : 340 + 7 * (i % 90));
+      } else {
+        taken = last.idle(-50000);
+      }
+      CHECK(taken == (which == GOOD));
+      CHECK(!taken || (is(last.code(), A) && last.repeats() == 1));
+    }
+  }
+  // Cut off when the button was released: no part is taken when the end of the frame before
+  // it came through. After pure noise only one cut after whole bytes passes for a code.
+  Timings noise{-9000};
+  for (int32_t timing : {340, -640, 420, -870, 610, -300, 2900, -280, 1130, -470, 3300})
+    noise.push_back(timing);
+  for (size_t cut = 1; cut < A.size(); cut += 2) {
+    const Timings part(A.begin(), A.begin() + cut);
+    for (size_t clean = 0; clean <= A.size(); clean++) {  // pulses at the end of the first frame
+      if (clean > 0 && clean < 12)
+        continue;
+      CodeDecoder strong;
+      strong.set_strong(true);
+      Timings first = noise;
+      first.insert(first.end(), A.end() - clean, A.end());
+      if (clean % 2 == 0 && clean > 0)
+        first.erase(first.begin() + 11);  // marks and spaces in turn
+      for (int32_t timing : first)
+        CHECK(!strong.feed(timing));
+      for (int32_t timing : frame_of(part))
+        CHECK(!strong.feed(timing));
+      const bool taken = strong.idle(-60000);
+      CHECK(!taken || (clean == 0 && (cut / 2) % 8 == 0) || is(strong.code(), A));
+    }
+    // The first frame of a strong remote as one long pulse, with or without its end.
+    for (size_t clean : {0, 2, 12, 23, 24}) {
+      CodeDecoder swallowed;
+      swallowed.set_strong(true);
+      Timings first{-9000, 340, -640, 24000};
+      if (clean % 2 == 1)
+        first.push_back(-500);
+      first.insert(first.end(), A.end() - clean, A.end());
+      bool taken = false;
+      for (int32_t timing : first)
+        CHECK(!swallowed.feed(timing));
+      for (int32_t timing : frame_of(part))
+        CHECK(!swallowed.feed(timing));
+      taken = swallowed.idle(-60000);
+      CHECK(!taken || is(swallowed.code(), A) || (clean < 12 && (cut / 2) % 8 == 0));
+      CHECK(taken || cut + 1 < A.size());
+    }
+    // After silence nothing tells where the frame began.
+    CodeDecoder silent;
+    silent.set_strong(true);
+    for (int32_t timing : frame_of(part, -90000))
+      CHECK(!silent.feed(timing));
+    CHECK(!silent.idle(-60000));
+  }
+
+  // As a real remote came in close to the hub, one long pulse in place of its first frame.
+  CodeDecoder close_by;
+  close_by.set_strong(true);
+  for (int32_t timing :
+       {-1200, 28000, -7482, 300, -687, 750, -250, 719, -250, 219, -719, 281, -719, 750, -218, 719, -250, 719,
+        -250,  250,   -719,  719, -250, 250, -718, 719, -250, 250, -750, 719, -219, 750, -218, 282, -687, 250,
+        -719,  250,   -750,  219, -719, 750, -219, 281, -687, 250, -750, 219, -750, 719, -250, 250})
+    CHECK(!close_by.feed(timing));
+  CHECK(close_by.idle(-50000) && close_by.code().size() == 51 && close_by.repeats() == 1);
+
   // Three frames, noise in the first and the last: the middle one is whole.
   CodeDecoder once;
   for (int32_t timing : {-6042, 1105, -300, 210, -900})

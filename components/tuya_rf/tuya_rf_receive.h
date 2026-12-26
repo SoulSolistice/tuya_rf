@@ -224,6 +224,21 @@ inline bool is_flawless_code(const std::vector<int32_t> &frame) {
   return bin_widths(marks).size() > 1 || bin_widths(spaces).size() > 1;
 }
 
+/// Whether a frame holds whole bytes and the mark that ends the last bit, and starts with a
+/// bit like the others. One cut off somewhere, or with noise in front, seldom does.
+inline bool is_whole_bytes(const std::vector<int32_t> &frame) {
+  if (frame.size() < 2 * MIN_MARKS_ALONE || frame.size() % 2 != 0 || (frame.size() / 2 - 1) % 8 != 0)
+    return false;
+  for (size_t first : {1, 2}) {
+    bool like_another = false;
+    for (size_t i = first + 2; i < frame.size() && !like_another; i += 2)
+      like_another = same_width(frame[first], frame[i]);
+    if (!like_another)
+      return false;
+  }
+  return true;
+}
+
 /// Replaces every width by the mean of its group, marks and spaces apart: the jitter
 /// is averaged out over all pulses of the same width, and what is left is what the
 /// remote's own timer meant. A group is split where a large step in it has several
@@ -372,8 +387,11 @@ class CodeDecoder {
           this->frame_.size() >= this->settings.max_timings) {
         this->in_frame_ = false;
         this->before_.clear();
-        // Whatever follows a pulse that is too long, or too many, is no beginning.
+        // Whatever follows a pulse that is too long, or too many, is no beginning. It may
+        // be the end of a frame: a strong remote can start as one long pulse.
         this->wait_for_gap_ = timing != 0 && alternates;
+        if (this->wait_for_gap_)
+          this->wait_(timing);
       } else {
         this->frame_.push_back(timing);
       }
@@ -381,6 +399,8 @@ class CodeDecoder {
       // In the middle of something, as after a reset. Its end may still be of use.
       this->begin_frame_(-LONGEST_US, true);
       this->frame_.push_back(timing);
+    } else if (this->wait_for_gap_) {
+      this->wait_(timing);
     }
     return complete;
   }
@@ -402,6 +422,11 @@ class CodeDecoder {
   /// Whether something strong is on the air. While it is, a press with no good frame is
   /// more likely disturbed by another sender than over: after a release it is silent.
   void set_loud(bool loud) { this->loud_ = loud; }
+
+  /// Whether the press in progress is far above the noise. Then one flawless frame with
+  /// nothing after it is enough: the radio often gives noise for the first frame or two,
+  /// and a short press has no other.
+  void set_strong(bool strong) { this->strong_ = strong; }
 
   bool in_frame() const { return this->in_frame_; }
   /// Whether a frame that looked like a code came lately: a press may be going on.
@@ -442,6 +467,7 @@ class CodeDecoder {
     uint32_t duration_us;
     bool delivered;
     bool whole;  // stood between two of the remote's own gaps, so neither end is cut off
+    bool last;   // stood between the remote's own gap and a longer silence, in whole bytes
     uint32_t votes() const { return this->count + this->tails; }
     int32_t mean(size_t i) const { return this->sum[i] / static_cast<int32_t>(this->count); }
   };
@@ -491,6 +517,14 @@ class CodeDecoder {
     return complete;
   }
 
+  // Keeps what comes after the last pulse that was too long, to compare the next frame with.
+  void wait_(int32_t timing) {
+    if (timing == 0 || timing >= LONGEST_US || this->before_.size() >= this->settings.max_timings)
+      this->before_.clear();
+    this->before_.push_back(timing);
+    this->before_voted_ = false;
+  }
+
   void begin_frame_(int32_t gap, bool start_unknown) {
     this->frame_.assign(1, gap);
     this->in_frame_ = true;
@@ -521,6 +555,8 @@ class CodeDecoder {
     if (repeats_tail)
       c.tails = 1;
     c.whole |= !this->start_unknown_ && same_gap(this->frame_[0], gap);
+    c.last |=
+        !this->start_unknown_ && gap < this->frame_[0] && is_whole_bytes(this->frame_) && !this->ends_otherwise_();
     this->quiet_us_ = 0;
     if (c.delivered) {
       this->forget_damaged_();
@@ -564,6 +600,25 @@ class CodeDecoder {
       }
     }
     return looked_at == 0 || like_code < looked_at;
+  }
+
+  // Whether the end of the frame before this one came through and differs: then one of the
+  // two was cut off. After noise there is nothing to compare.
+  bool ends_otherwise_() const {
+    static constexpr size_t ENOUGH = 8, BY_CHANCE = 2;  // noise can look like a pulse or two
+    if (this->before_.size() <= ENOUGH)
+      return false;
+    const size_t most = std::min(this->before_.size(), this->frame_.size()) - 1;
+    size_t alike = 0, clean = 0;
+    for (bool same = true; clean < most; clean++) {
+      const int32_t was = this->before_[this->before_.size() - 1 - clean];
+      const auto like_was = [was](int32_t pulse) { return (pulse > 0) == (was > 0) && same_width(pulse, was); };
+      if (std::none_of(this->frame_.begin() + 1, this->frame_.end(), like_was))
+        break;
+      same = same && like_was(this->frame_[this->frame_.size() - 1 - clean]);
+      alike += same;
+    }
+    return clean >= ENOUGH && alike + BY_CHANCE < clean;
   }
 
   // Whether a frame repeats itself: its pulses match those some bits further on.
@@ -637,27 +692,36 @@ class CodeDecoder {
       this->doubt_ |= worst->whole;
       this->candidates_.erase(worst);
     }
-    this->candidates_.push_back({this->frame_, std::move(shape), 1, 0, duration, false, false});
+    this->candidates_.push_back({this->frame_, std::move(shape), 1, 0, duration, false, false, false});
     return this->candidates_.back();
   }
 
   // The press ended without two equal frames. A single one is taken if lone frames are
   // allowed and there is no doubt about it: it is flawless, whole, and the only such
   // one. A button released in the middle of a frame leaves a part that looks like a
-  // code; no code is better than that.
+  // code; no code is better than that. With a strong signal the last frame of a press will
+  // do, if nothing else in the press was flawless.
   bool deliver_lone_() {
     if (this->settings.min_repeats > 1 || this->doubt_)
       return false;
-    Candidate *lone = nullptr;
+    Candidate *lone = nullptr, *last = nullptr;
+    size_t flawless = 0;
     for (Candidate &c : this->candidates_) {
       if (c.delivered)
         return false;
-      if (!c.whole || !is_flawless_code(c.sum))
+      if (!is_flawless_code(c.sum))
+        continue;
+      flawless++;
+      if (c.last)
+        last = &c;
+      if (!c.whole)
         continue;
       if (lone != nullptr)
         return false;
       lone = &c;
     }
+    if (lone == nullptr && this->strong_ && flawless == 1)
+      lone = last;
     if (lone == nullptr)
       return false;
     this->deliver_(*lone);
@@ -680,6 +744,7 @@ class CodeDecoder {
 
   bool in_frame_{false};
   bool loud_{false};
+  bool strong_{false};
   std::vector<int32_t> missed_, missed_before_;
   End end_{};
   bool wait_for_gap_{false};   // nothing before the next gap can be a frame
