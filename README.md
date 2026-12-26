@@ -133,6 +133,8 @@ all the time. This is how a code is told from it:
    one. Remotes repeat their frame for as long as the button is held.
 3. as soon as two frames are equal the code is taken, usually while the button is still
    held. Noise may hide where the first one starts, its end is enough. The widths are averaged, so you get `380` and `1105` instead of `355, 406, 389, ...` and `1145, 1079, 1094, ...`.
+   The radio also makes pulses shorter and pauses longer, more so with a weak signal. Where a remote uses
+   the same two lengths for both, that is put right, so a code sent again is closer to the remote's own.
 4. a frame that came only once is taken at the end of the press if there is no doubt about it: it
    has the remote's own gap before and after it, no odd pulse in it, and nothing else in the press
    contradicts it. A button released in the middle of a frame gives no code rather than half a one.

@@ -37,6 +37,11 @@ static uint8_t s_txPower[2] = { 0x37, 0x0A };
 static uint8_t s_chipFrequencyBank[CMT2300A_FREQUENCY_BANK_SIZE];
 static bool s_setUp = false;
 
+/* The Data Rate Bank decides how the chip filters and slices what it receives. Values
+ * for it that differ from the captured ones, see RF_SetRegister */
+static uint8_t s_rxTuning[CMT2300A_DATA_RATE_BANK_SIZE];
+static uint32_t s_rxTuned = 0;  /* one bit for each register */
+
 /*! ********************************************************
 * @name    RF_SetFrequency
 * @desc    Calculates the frequency bank and PA power for the given
@@ -52,6 +57,41 @@ int RF_SetFrequency(uint32_t freq_hz)
                                   g_cmt2300aTxBank[CMT2300A_CUS_TX8 - CMT2300A_TX_BANK_ADDR],
                                   g_cmt2300aTxBank[CMT2300A_CUS_TX9 - CMT2300A_TX_BANK_ADDR],
                                   s_frequencyBank, s_txPower);
+}
+
+/*! ********************************************************
+* @name    RF_SetRegister
+* @desc    For trying out other values than the captured ones, as
+*          RFPDK computes them: the Data Rate Bank (0x20-0x37),
+*          used in rx only, and the PA power (0x5C, 0x5D), until
+*          the next RF_SetFrequency. Written at the next StartTx
+*          or StartRx.
+* @return  0 on success, -1 for any other register
+* *********************************************************/
+int RF_SetRegister(uint8_t addr, uint8_t value)
+{
+    if (addr >= CMT2300A_DATA_RATE_BANK_ADDR && addr < CMT2300A_DATA_RATE_BANK_ADDR + CMT2300A_DATA_RATE_BANK_SIZE) {
+        s_rxTuning[addr - CMT2300A_DATA_RATE_BANK_ADDR] = value;
+        s_rxTuned |= 1UL << (addr - CMT2300A_DATA_RATE_BANK_ADDR);
+        return 0;
+    }
+    if (addr == CMT2300A_CUS_TX8 || addr == CMT2300A_CUS_TX9) {
+        s_txPower[addr - CMT2300A_CUS_TX8] = value;
+        return 0;
+    }
+    return -1;
+}
+
+/* In standby: the values of RF_SetRegister for rx, the captured ones for tx */
+static void write_data_rate(bool rx)
+{
+    uint8_t i;
+
+    for (i = 0; i < CMT2300A_DATA_RATE_BANK_SIZE; i++) {
+        if (s_rxTuned & (1UL << i)) {
+            CMT2300A_WriteReg(CMT2300A_DATA_RATE_BANK_ADDR + i, rx ? s_rxTuning[i] : g_cmt2300aDataRateBank[i]);
+        }
+    }
 }
 
 /* In standby only: the PLL must not run. */
@@ -159,6 +199,7 @@ int StartRx(void)
 }
 
 static int go_tx(void) {
+    write_data_rate(false);
     /* What go_rx changes goes back to what it is after RF_Init. */
     CMT2300A_EnableInterrupt(0);
     CMT2300A_ConfigInterrupt(CMT2300A_INT_SEL_RX_ACTIVE, CMT2300A_INT_SEL_RX_ACTIVE);
@@ -181,6 +222,7 @@ static int go_tx(void) {
  
 
 static int go_rx(void) {
+    write_data_rate(true);
     CMT2300A_EnableTxDin(false);  /* GPIO1 is an output again */
 
     CMT2300A_ConfigGpio (CMT2300A_GPIO1_SEL_INT1 | CMT2300A_GPIO2_SEL_INT2 | CMT2300A_GPIO3_SEL_DOUT);

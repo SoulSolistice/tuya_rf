@@ -33,6 +33,7 @@ int StartRx(void);
 int RF_Detect(void);
 int RF_Retune(void);
 void RF_SetUpAgain(void);
+int RF_SetRegister(uint8_t addr, uint8_t value);
 int RF_IsReceiving(void);
 int RF_GetRssi(void);
 

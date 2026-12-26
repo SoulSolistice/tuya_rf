@@ -136,6 +136,17 @@ bool TuyaRfComponent::set_frequency(uint32_t frequency) {
   return true;
 }
 
+bool TuyaRfComponent::set_radio_register(uint8_t address, uint8_t value) {
+  if (!this->usable_() || RF_SetRegister(address, value) != 0)
+    return false;
+  this->end_scan_(false);
+  if (!this->receiver_disabled_ && !this->transmitting_) {
+    this->level_.reset();
+    this->start_rx_();
+  }
+  return true;
+}
+
 void TuyaRfComponent::set_receiver(bool on) {
   if (on) {
     ESP_LOGD(TAG, "starting receiver");

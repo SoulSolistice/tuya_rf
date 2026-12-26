@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <utility>
 #include <vector>
 
@@ -277,6 +278,42 @@ inline void group_widths(std::vector<int32_t> &frame) {
       }
     }
   }
+}
+
+/// The CMT2300A makes marks shorter and spaces longer, by 10 to 40 us each and more for
+/// a weak signal: 400 and 1200 us came as 369 and 1166, the spaces as 435 and 1230.
+/// Where a remote has the same two widths in marks and in spaces the truth is half way.
+/// Takes a code with its gap in front whose widths group_widths() has averaged.
+inline void even_out(std::vector<int32_t> &code) {
+  std::vector<int32_t> widths[2];  // of marks, of spaces
+  for (size_t i = 1; i < code.size(); i++) {
+    std::vector<int32_t> &known = widths[code[i] < 0];
+    const int32_t width = std::abs(code[i]);
+    if (std::find(known.begin(), known.end(), width) == known.end())
+      known.push_back(width);
+  }
+  auto nearest = [](const std::vector<int32_t> &known, int32_t width) {
+    return *std::min_element(known.begin(), known.end(),
+                             [width](int32_t a, int32_t b) { return std::abs(a - width) < std::abs(b - width); });
+  };
+  if (widths[0].empty() || widths[1].empty())
+    return;
+  int32_t sum = 0, pairs = 0, low = INT32_MAX, high = INT32_MIN;
+  for (int32_t mark : widths[0]) {
+    const int32_t space = nearest(widths[1], mark), longer = space - mark;
+    if (nearest(widths[0], space) != mark || !same_width(mark, space))
+      continue;
+    sum += longer;
+    pairs++;
+    low = std::min(low, longer);
+    high = std::max(high, longer);
+  }
+  // The chip does the same to all of them. Anything else is the remote's own.
+  if (pairs < 2 || high - low > 50)
+    return;
+  const int32_t shift = sum / pairs / 2;
+  for (int32_t &timing : code)
+    timing += shift;  // marks are positive, spaces negative
 }
 
 struct DecoderSettings {
@@ -634,8 +671,10 @@ class CodeDecoder {
     this->code_.reserve(c.sum.size() + 1);
     for (size_t i = 0; i < c.sum.size(); i++)
       this->code_.push_back(c.mean(i));
-    if (is_code(this->code_))
+    if (is_code(this->code_)) {
       group_widths(this->code_);
+      even_out(this->code_);
+    }
     this->code_.push_back(-static_cast<int32_t>(this->settings.end_us));
   }
 

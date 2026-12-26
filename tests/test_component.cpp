@@ -774,6 +774,18 @@ static void test_switch_without_reset() {
   }
   CHECK(quick.chip.resets == 1);
 
+  // Other values for the receiver: in rx, not in tx, and still there after a reset.
+  Device tuned;
+  tuned.begin();
+  CHECK(tuned.rf.set_radio_register(0x23, 0xCC) && !tuned.rf.set_radio_register(0x18, 1));
+  CHECK(tuned.chip.regs[0x23] == 0xCC && tuned.settled());
+  tuned.rf.transmit(CODE, 1, 0);
+  CHECK(same_registers(tuned.tx_regs, fresh.tx_regs) && tuned.chip.regs[0x23] == 0xCC);
+  tuned.chip.brown_out();
+  tuned.run(6000);
+  CHECK(tuned.chip.regs[0x23] == 0xCC && tuned.settled());
+  CHECK(tuned.rf.set_radio_register(0x23, 0xDD) && same_registers(tuned.chip.regs, rx_regs));
+
   // The frequency may have changed since the chip was used last.
   Device off(false);
   off.begin();

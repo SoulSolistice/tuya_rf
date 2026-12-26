@@ -403,6 +403,51 @@ static void check_order(const std::vector<Piece> &order, uint32_t min_repeats) {
 }
 
 // In several processes: under the sanitizers it takes ten seconds in one.
+// Marks too short and spaces too long by the same amount go back to what was sent. What
+// a remote does on purpose stays.
+static void test_even_out() {
+  for (int32_t off : {-40, -31, -12, 0, 20}) {
+    Timings code{-12000 + off}, sent{-12000};
+    for (int bit = 0; bit < 24; bit++) {
+      const bool one = (0x59D61C >> bit) & 1;
+      for (int32_t timing : {one ? 1200 : 400, one ? -400 : -1200}) {
+        sent.push_back(timing);
+        code.push_back(timing + off);
+      }
+    }
+    even_out(code);
+    for (size_t i = 0; i < code.size(); i++)
+      CHECK(std::abs(code[i] - sent[i]) <= 1);
+  }
+  // Also on the way from frames to a code.
+  CodeDecoder decoder;
+  int codes = 0;
+  for (int frame = 0; frame < 4; frame++) {
+    codes += decoder.feed(-12030);
+    for (int bit = 0; bit < 24; bit++) {
+      const bool one = (0x59D61C >> bit) & 1;
+      codes += decoder.feed(one ? 1170 : 370);
+      codes += decoder.feed(one ? -430 : -1230);
+    }
+    codes += decoder.feed(400 - 30);
+  }
+  CHECK(codes == 1);
+  for (int32_t timing : decoder.code()) {
+    const int32_t width = std::abs(timing);
+    CHECK(width == 12000 || width == 50000 || width == 400 || width == 1200);
+  }
+  // Pulses of one width with short and long pauses, two pairs that differ in different
+  // ways, and widths of marks that no space has.
+  const Timings others[] = {{-9000, 500, -1000, 500, -2000, 500, -4000, 500},
+                            {-9000, 400, -430, 1200, -1130, 400, -1130, 1200},
+                            {-9000, 300, -900, 300, -900, 300}};
+  for (const Timings &other : others) {
+    Timings code = other;
+    even_out(code);
+    CHECK(code == other);
+  }
+}
+
 static void test_every_order() {
   static constexpr uint32_t PARTS = 8;
   uint32_t total = 1;
@@ -850,6 +895,7 @@ int main() {
   test_time_adds_up();
   test_overflow();
   test_shape();
+  test_even_out();
   test_gaps();
   test_press();
   test_real_noise();

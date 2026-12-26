@@ -70,6 +70,8 @@ class TuyaRfComponent : public remote_base::RemoteTransmitterBase,
   void turn_on_receiver();
   void turn_off_receiver();
   bool set_frequency(uint32_t frequency);
+  /// For experiments from a lambda, see RF_SetRegister() in radio.c.
+  bool set_radio_register(uint8_t address, uint8_t value);
   /// Listens on every `step` from `from` to `to` for `duration_ms` while a remote's
   /// button is held, logs where it was heard, and goes there if `tune` is set.
   void find_frequency(uint32_t from, uint32_t to, uint32_t step, uint32_t duration_ms, bool tune);
