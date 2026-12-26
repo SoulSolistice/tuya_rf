@@ -6,3 +6,5 @@ tuya_rf:
   min_repeats: 2
   min_snr: 6dB
   wait_for_quiet: 0ms
+  bandwidth: 200kHz
+  short_pulses: true

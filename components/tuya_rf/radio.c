@@ -82,6 +82,36 @@ int RF_SetRegister(uint8_t addr, uint8_t value)
     return -1;
 }
 
+/*! ********************************************************
+* @name    RF_SetReceiver
+* @desc    The filters of the receiver, from RFPDK 1.45 exports for
+*          OOK, demodulation "Middle". The captured registers are its
+*          defaults for 2.4 kbps, with 50 kHz.
+* @param   bandwidth_khz: 50, 100 or 200
+*          short_pulses: made for 4.0 kbps, pulses of 250 us
+* @return  0 on success, -1 for another bandwidth
+* *********************************************************/
+int RF_SetReceiver(uint16_t bandwidth_khz, bool short_pulses)
+{
+    static const uint8_t SHORT_PULSES[][2] = {
+        { 0x20, 0x54 }, { 0x21, 0x28 }, { 0x23, 0xCC }, { 0x2D, 0x64 }, { 0x2E, 0x19 }, { 0x2F, 0x5B }, { 0x30, 0x07 },
+    };
+    uint8_t i, bandwidth;
+
+    switch (bandwidth_khz) {
+        case 50: bandwidth = 0x80; break;
+        case 100: bandwidth = 0x90; break;
+        case 200: bandwidth = 0xA0; break;
+        default: return -1;
+    }
+    s_rxTuned = 0;
+    RF_SetRegister(CMT2300A_CUS_RF11, bandwidth);
+    for (i = 0; short_pulses && i < sizeof(SHORT_PULSES) / sizeof(SHORT_PULSES[0]); i++) {
+        RF_SetRegister(SHORT_PULSES[i][0], SHORT_PULSES[i][1]);
+    }
+    return 0;
+}
+
 /* In standby: the values of RF_SetRegister for rx, the captured ones for tx */
 static void write_data_rate(bool rx)
 {

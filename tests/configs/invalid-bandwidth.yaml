@@ -1,0 +1,6 @@
+# expect: Unknown value '75000.0'
+packages:
+  base: !include _base.yaml
+
+tuya_rf:
+  bandwidth: 75kHz

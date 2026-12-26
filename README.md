@@ -188,6 +188,8 @@ You can use the same configuration variables of the [remote_transmitter](https:/
 |min_repeats|1|equal frames needed for a code. With 1, two, or a single one without any doubt at the end of the press. With 2, always two|
 |min_snr|0dB|ignore codes less than this above the noise. 0 takes all|
 |wait_for_quiet|200ms|how long a send waits at most for another remote to finish, up to 1s. 0ms sends at once. Only while the receiver is on|
+|bandwidth|100kHz|how far off the frequency a remote may send: `50kHz`, `100kHz` or `200kHz`, see [bandwidth](#bandwidth-and-short-pulses). Receiving only|
+|short_pulses|false|set it to true for remotes with pulses of about 250 µs that are far away. Needs longer presses, see [short pulses](#bandwidth-and-short-pulses)|
 |sclk_pin|P14|clock of the spi communication with the CMT2300A|
 |mosi_pin|P16|the bidirectional data pin of the spi communication|
 |csb_pin|P6|spi chip select pin to read/write registers|
@@ -287,6 +289,24 @@ sensor:
 A remote close by comes in 40 dB or more above the noise. Below about 10 dB codes start to get lost,
 below 12 dB if the remote's pulses are very short (250 µs). At that edge a wrong code can come through:
 `min_repeats: 3` stops nearly all of them.
+
+## bandwidth and short pulses
+
+Made-up buttons sent from one hub to another, codes received of 72 presses (84 in the last two columns).
+"Weak" is six levels from about 15 dB above the noise down to nothing, "off" is a sender 100 kHz
+beside the frequency, from full power down. One run each, so a few presses more or less mean nothing.
+
+|setting|weak, 250 µs|weak, 400 µs|off, 250 µs|off, 400 µs|2 frames, 250 µs|2 frames, 400 µs|
+|--|--|--|--|--|--|--|
+|`bandwidth: 50kHz` (before)|28|59|2|11|37|75|
+|`bandwidth: 100kHz` (default)|13|50|17|32|46|71|
+|`100kHz`, `short_pulses: true`|54|44|37|34|15|12|
+|`200kHz`, `short_pulses: true`|-|-|60|49|-|-|
+
+- All your remotes on one frequency, set with `find_frequency`: `50kHz` reaches a little further.
+- `200kHz` is for remotes far off the frequency. It let 6 wrong codes through, the others at most 1.
+- `short_pulses` hears weak 250 µs remotes much better, but misses most presses of only two frames. Hold
+  the button a little longer.
 
 ## when the radio stops
 

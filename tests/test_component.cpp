@@ -774,6 +774,16 @@ static void test_switch_without_reset() {
   }
   CHECK(quick.chip.resets == 1);
 
+  // Bandwidth and short pulses: the receiver only, the rest as captured.
+  Device wide;
+  wide.rf.set_bandwidth(200);
+  wide.rf.set_short_pulses(true);
+  wide.begin();
+  CHECK(rx_regs[0x22] == 0x90 && rx_regs[0x20] == 0x32 && fresh.tx_regs[0x22] == 0x80);
+  CHECK(wide.chip.regs[0x22] == 0xA0 && wide.chip.regs[0x20] == 0x54 && wide.chip.regs[0x30] == 0x07);
+  wide.rf.transmit(CODE, 1, 0);
+  CHECK(same_registers(wide.tx_regs, fresh.tx_regs) && wide.chip.regs[0x22] == 0xA0);
+
   // Other values for the receiver: in rx, not in tx, and still there after a reset.
   Device tuned;
   tuned.begin();

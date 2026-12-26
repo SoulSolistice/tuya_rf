@@ -186,6 +186,7 @@ void TuyaRfComponent::setup() {
     this->mark_failed();
     return;
   }
+  RF_SetReceiver(this->bandwidth_khz_, this->short_pulses_);
   // Fail loudly: a missing radio or wrong SPI pins used to show only as
   // nothing being sent or received.
   if (!RF_Detect()) {
@@ -232,6 +233,8 @@ void TuyaRfComponent::dump_config() {
   if (this->min_snr_ > 0) {
     ESP_LOGCONFIG(TAG, "  Ignore codes less than %d dB above the noise", this->min_snr_);
   }
+  ESP_LOGCONFIG(TAG, "  Receive bandwidth: %u kHz%s", this->bandwidth_khz_,
+                this->short_pulses_ ? ", for short pulses" : "");
   if (this->wait_for_quiet_ms_ > 0) {
     ESP_LOGCONFIG(TAG, "  Before a send, wait for other remotes: up to %" PRIu32 " ms", this->wait_for_quiet_ms_);
   }

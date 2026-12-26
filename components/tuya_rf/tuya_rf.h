@@ -60,6 +60,8 @@ class TuyaRfComponent : public remote_base::RemoteTransmitterBase,
   void set_end_pulse_us(uint32_t end_pulse_us) { this->end_pulse_us_ = end_pulse_us; }
   void set_min_repeats(uint32_t min_repeats) { this->min_repeats_ = min_repeats; }
   void set_min_snr(int min_snr) { this->min_snr_ = min_snr; }
+  void set_bandwidth(uint16_t khz) { this->bandwidth_khz_ = khz; }
+  void set_short_pulses(bool short_pulses) { this->short_pulses_ = short_pulses; }
   void set_wait_for_quiet(uint32_t ms) { this->wait_for_quiet_ms_ = ms; }
 #ifdef USE_SENSOR
   void set_signal_strength_sensor(sensor::Sensor *sensor) { this->signal_strength_sensor_ = sensor; }
@@ -128,6 +130,8 @@ class TuyaRfComponent : public remote_base::RemoteTransmitterBase,
   uint32_t min_repeats_{1};
   int min_snr_{0};
   uint32_t wait_for_quiet_ms_{200};
+  uint16_t bandwidth_khz_{100};
+  bool short_pulses_{false};
 
   bool transmitting_{false};
   std::unique_ptr<int32_t[]> buffer_;  // allocated the first time the receiver is on
